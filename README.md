@@ -20,6 +20,8 @@ Code style and reranking setup follow [mainlp/llm-clir](https://github.com/mainl
 | All steps for one model | `scripts/run_all.sh` |
 
 `check_qrels.py` is a sanity check of the qrels, not part of the pipeline.
+`evaluate_public_runs.py` (supplementary, no GPU) evaluates the public NeuCLIRBench MLIR reranking
+runs on the same queries: realistic setting, reranking the fusion3 top 100 in fusion order.
 
 ## Setup
 

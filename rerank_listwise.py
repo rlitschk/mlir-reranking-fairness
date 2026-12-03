@@ -31,15 +31,15 @@ def process_file(input_path, output_path, reranker):
         return
 
     print(f"Processing: {input_path}")
-    requests = read_requests_from_file(input_path)
+    requests = read_requests_from_file(str(input_path))
 
     # src: https://github.com/castorini/rank_llm?tab=readme-ov-file#-quick-start
     rerank_results = reranker.rerank_batch(requests=requests, populate_invocations_history=True)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     writer = DataWriter(rerank_results)
-    writer.write_in_trec_eval_format(output_path)
-    writer.write_inference_invocations_history(output_path.parent / "invocations.json")
+    writer.write_in_trec_eval_format(str(output_path))
+    writer.write_inference_invocations_history(str(output_path.parent / "invocations.json"))
 
 
 def main():

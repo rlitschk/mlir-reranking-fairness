@@ -81,14 +81,18 @@ def main():
     for handle in runs:
         runs[handle] = {q: [c for c in runs[handle].get(q, []) if c["docid"] in set(pool[q])] for q in pool}
 
-    mlir_qrels = load_qrels(RAW_DIR / "data" / "qrels.mlir.gains.txt")
+    # per-language qrels, as for the main experiment: the MLIR qrels miss some of our queries
+    qrels_all = {}
+    for lang in LANGS:
+        for q, docs in load_qrels(RAW_DIR / "data" / f"qrels.{lang}.gains.txt").items():
+            qrels_all.setdefault(q, {}).update(docs)
     qrels_path = OUT_DIR / "qrels_pool.txt"
     with open(qrels_path, "w", encoding="utf-8") as f:
         for q, docs in pool.items():
             for d in docs:
-                f.write(f"{q} 0 {d} {mlir_qrels.get(q, {}).get(d, 0)}\n")
+                f.write(f"{q} 0 {d} {qrels_all.get(q, {}).get(d, 0)}\n")
 
-    rel_per_lang = {lang: sum(mlir_qrels.get(q, {}).get(d, 0) > 0 and lang_mapping[d] == lang
+    rel_per_lang = {lang: sum(qrels_all.get(q, {}).get(d, 0) > 0 and lang_mapping[d] == lang
                               for q, docs in pool.items() for d in docs) for lang in LANGS}
     share = {lang: round(sum(lang_mapping[d] == lang for docs in pool.values() for d in docs)
                          / sum(len(docs) for docs in pool.values()), 3) for lang in LANGS}

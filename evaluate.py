@@ -16,7 +16,7 @@ import numpy as np
 from ir_measures import nDCG
 from peer_measure import PEER
 
-from common import (CANDIDATES_DIR, DATA_LOCATION, LANGS, MODELS, load_qrels, load_ranking_trec,
+from common import (ALL_MODELS, CANDIDATES_DIR, DATA_LOCATION, LANGS, load_qrels, load_ranking_trec,
                     ranking_path, read_json)
 
 
@@ -65,7 +65,7 @@ def main():
     parser = argparse.ArgumentParser(description="Evaluate rankings with PEER and nDCG@20")
     parser.add_argument("--setting", type=str, required=True,
                         help="Subdirectory of candidates/ (e.g. fusion3_top100_seed42)")
-    parser.add_argument("--model", type=str, required=True, choices=list(MODELS))
+    parser.add_argument("--model", type=str, required=True, choices=list(ALL_MODELS))
     parser.add_argument("--max_tokens", type=int, default=128)
     parser.add_argument("--weights", type=str, default="0:0,1:0.5,3:0.5",
                         help="PEER weight per relevance level, must sum to 1 (default 0:0,1:0.5,3:0.5)")

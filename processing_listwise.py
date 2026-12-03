@@ -1,4 +1,4 @@
-"""Prepare the rank_llm input JSONL for listwise reranking.
+"""Prepare the rank_llm input JSONL (used for listwise and pairwise reranking).
 
 Adapted from llm-clir reranking/processing_listwise.py (same input format and
 generate_jsonl structure, document text without title). Changed: documents are truncated
@@ -15,7 +15,7 @@ import os
 import numpy as np
 from transformers import AutoTokenizer
 
-from common import (CANDIDATES_DIR, DOCS_DIR, LANGS, MODELS, input_dir, load_queries_tsv,
+from common import (ALL_MODELS, CANDIDATES_DIR, DOCS_DIR, LANGS, input_dir, load_queries_tsv,
                     load_ranking_trec, read_json, write_json)
 
 
@@ -70,7 +70,7 @@ def generate_jsonl(ranking_path, doc_texts, query_path, lang_mapping, tokenizer,
 def main():
     parser = argparse.ArgumentParser(description="Prepare input JSONL format for listwise reranking.")
     parser.add_argument("--setting", type=str, required=True, help="e.g. fusion3_top100_seed42")
-    parser.add_argument("--model", type=str, required=True, choices=list(MODELS),
+    parser.add_argument("--model", type=str, required=True, choices=list(ALL_MODELS),
                         help="Reranker whose tokenizer is used for truncation")
     parser.add_argument("--max_tokens", type=int, default=128)
     args = parser.parse_args()
@@ -91,7 +91,7 @@ def main():
                              doc_texts=doc_texts,
                              query_path=cand_dir / "queries.tsv",
                              lang_mapping=read_json(cand_dir / "lang_mapping.json"),
-                             tokenizer=AutoTokenizer.from_pretrained(MODELS[args.model]["hf"]),
+                             tokenizer=AutoTokenizer.from_pretrained(ALL_MODELS[args.model]["hf"]),
                              max_tokens=args.max_tokens,
                              output_path=output_path)
     write_json(summary, output_dir / "truncation.json")

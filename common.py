@@ -36,6 +36,13 @@ MODELS = {
     "rankqwen_32b": {"hf": "Qwen/Qwen3-32B", "flags": {"is_thinking": False}},
 }
 
+# Pairwise rerankers (rerank_pairwise.py): zero-shot instruction-tuned LLMs.
+PAIRWISE_MODELS = {
+    "llama31_8b": {"hf": "meta-llama/Llama-3.1-8B-Instruct"},
+    "qwen3_8b": {"hf": "Qwen/Qwen3-8B"},
+}
+ALL_MODELS = {**MODELS, **PAIRWISE_MODELS}
+
 
 def setting_name(run_handle, seed, n_candidates, max_queries=None):
     """Candidate setting, e.g. fusion3_top100_seed42 (test runs get a _q<N> suffix)."""
@@ -49,7 +56,8 @@ def input_dir(setting, max_tokens, model):
 
 
 def ranking_path(setting, max_tokens, model):
-    return (RERANKING_BASE / "rankings" / "listwise" / "neuclir"
+    paradigm = "pairwise" if model in PAIRWISE_MODELS else "listwise"
+    return (RERANKING_BASE / "rankings" / paradigm / "neuclir"
             / f"{setting}_tok{max_tokens}_{model}" / model / "mlir.trec")
 
 

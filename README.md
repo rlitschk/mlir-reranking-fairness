@@ -15,7 +15,7 @@ Code style and reranking setup follow [mainlp/llm-clir](https://github.com/mainl
 | 2. Language-balanced, shuffled top-100 pools | `build_candidates.py` |
 | 3. Candidate documents from NeuCLIR-1 | `fetch_docs.py` |
 | 4. Input JSONL with truncation | `processing_listwise.py` |
-| 5. Listwise reranking | `rerank_listwise.py` |
+| 5. Listwise / pairwise reranking | `rerank_listwise.py` / `rerank_pairwise.py` |
 | 6. PEER@100, PEER@20, nDCG@20, mean rank per language | `evaluate.py` |
 | All steps for one model | `scripts/run_all.sh` |
 
@@ -51,6 +51,19 @@ FirstMistral and FIRST Qwen3 8B differ in the base model. RankQwen-32B follows N
 zero-shot Qwen3-32B without reasoning (prompt not specified there; we use rank_llm's default
 listwise template). It needs two 48 GB GPUs.
 
+### Pairwise
+
+| `--model` | Checkpoint |
+|---|---|
+| `llama31_8b` | `meta-llama/Llama-3.1-8B-Instruct` (gated: accept the license on Hugging Face, `huggingface-cli login`) |
+| `qwen3_8b` | `Qwen/Qwen3-8B` (no thinking) |
+
+PRP with a sliding window as in llm-clir (Qin et al., 2024; prompt of Zhuang et al., 2024), 20 bubble-sort
+passes from the bottom (top 20 sorted). Instead of generating "Passage A/B" we read P(" A") vs P(" B") after
+the answer prefix "Passage", and compare each pair in both orders (average > 0.5 wins), which removes
+position bias. Every comparison is saved in `comparisons.jsonl` next to the ranking.
+Qwen3-8B shares its base model with FIRST Qwen3 8B, so the two paradigms can be compared on one base model.
+
 ## Running
 
 ```
@@ -60,6 +73,7 @@ pip install -r requirements.txt
 bash scripts/run_all.sh --model first_qwen3_8b --gpus 0 --max_queries 20   # quick test (setting suffix _q20)
 bash scripts/run_all.sh --model first_qwen3_8b --gpus 0
 bash scripts/run_all.sh --model rankqwen_32b --gpus 0,1
+bash scripts/run_all.sh --model llama31_8b --gpus 0         # pairwise
 ```
 
 `peer_measure` needs `ir_measures==0.3.4` (newer versions removed a function it calls).
@@ -72,5 +86,6 @@ Every step skips outputs that already exist.
 - `reranking/processed_listwise/neuclir/<setting>_tok128_<model>/`: reranker input and
   `truncation.json` (tokens and characters per language).
 - `reranking/rankings/listwise/neuclir/<setting>_tok128_<model>/<model>/`: output ranking
-  `mlir.trec` and the window-level prompts and outputs `invocations.json`.
+  `mlir.trec` and the window-level prompts and outputs `invocations.json`
+  (pairwise: `rankings/pairwise/...`, with `comparisons.jsonl`).
 - `data/results/results.tsv`: one row for the shuffled input and one for each reranked run.

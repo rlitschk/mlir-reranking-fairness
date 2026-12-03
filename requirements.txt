@@ -1,0 +1,12 @@
+python-dotenv
+huggingface_hub
+transformers
+numpy
+scipy
+# reranking (llm-clir uses reranking/reranking_env.yml; rank_llm with the vLLM backend)
+rank-llm[vllm]
+# evaluation
+# peer_measure calls ir_measures.util.flatten_measures, which was removed in ir_measures 0.3.5
+ir_measures==0.3.4
+pytrec-eval-terrier   # backend for nDCG@20 in ir_measures
+peer_measure

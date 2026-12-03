@@ -1,0 +1,10 @@
+.env
+__pycache__/
+logs/
+README_zh.md
+
+# raw data and NeuCLIR document text (re-downloadable; not for GitHub)
+data/raw/
+data/docs/
+reranking/processed_listwise/
+reranking/**/invocations.json

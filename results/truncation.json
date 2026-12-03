@@ -1,0 +1,23 @@
+{
+  "fas": {
+    "n_docs": 2892,
+    "avg_tokens": 127.9,
+    "avg_chars_after_truncation": 131.7,
+    "share_truncated": 0.997,
+    "n_empty_or_missing": 0
+  },
+  "rus": {
+    "n_docs": 2923,
+    "avg_tokens": 127.7,
+    "avg_chars_after_truncation": 318.8,
+    "share_truncated": 0.99,
+    "n_empty_or_missing": 0
+  },
+  "zho": {
+    "n_docs": 2915,
+    "avg_tokens": 128.0,
+    "avg_chars_after_truncation": 110.5,
+    "share_truncated": 0.999,
+    "n_empty_or_missing": 0
+  }
+}

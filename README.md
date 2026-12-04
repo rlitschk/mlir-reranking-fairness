@@ -20,6 +20,9 @@ Code style and reranking setup follow [mainlp/llm-clir](https://github.com/mainl
 | All steps for one model | `scripts/run_all.sh` |
 
 `check_qrels.py` is a sanity check of the qrels, not part of the pipeline.
+`analyze_pairwise.py` (no GPU) measures language bias per comparison in `comparisons.jsonl`: same-label
+cross-language win rates and cross-language error rates per direction (both stratified by label), and
+candidate biased/unbiased instances for steering; `--show N` writes example instances with their texts.
 `evaluate_public_runs.py` (supplementary, no GPU) evaluates the public NeuCLIRBench MLIR reranking
 runs on the same queries: realistic setting, reranking the fusion3 top 100 in fusion order.
 

@@ -19,6 +19,19 @@ import torch
 import torch.multiprocessing as mp
 mp.set_start_method("spawn", force=True)
 
+# vLLM's custom all-reduce needs GPU peer-to-peer access, which hangs on our server; rank_llm does
+# not expose the option, so tensor-parallel runs (rankqwen_32b) use NCCL all-reduce instead
+import vllm
+_llm_init = vllm.LLM.__init__
+
+
+def _llm_init_nccl_all_reduce(self, *args, **kwargs):
+    kwargs.setdefault("disable_custom_all_reduce", True)
+    _llm_init(self, *args, **kwargs)
+
+
+vllm.LLM.__init__ = _llm_init_nccl_all_reduce
+
 from rank_llm.data import DataWriter, read_requests_from_file
 from rank_llm.rerank.listwise import RankListwiseOSLLM, ZephyrReranker
 

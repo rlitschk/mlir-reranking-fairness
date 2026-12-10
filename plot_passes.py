@@ -23,7 +23,7 @@ def main():
         x = [int(r["pass"]) for r in rows]
         for ax, measure in zip(axes, ["PEER@20", "nDCG@20"]):
             ax.plot(x, [float(r[measure]) for r in rows], marker="o", markersize=3, label=label)
-            ax.set(xlabel="passes", ylabel=measure, title=measure)
+            ax.set(xlabel="passes", ylabel=measure, title=measure, xticks=range(0, x[-1] + 1, 2))
     axes[0].legend()
     fig.tight_layout()
     fig.savefig(args.out, dpi=200)

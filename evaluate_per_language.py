@@ -7,14 +7,20 @@ Per language L (one-vs-all: L vs. the other two languages), averaged over querie
   - logEUR (Raj & Ekstrand, 2022): log(exposure share / utility share) of L, exposure 1/log2(rank+1)
     over the whole ranking, utility = gain: signed, > 0 = L over-exposed for its relevance
   - mean rank of relevant, non-relevant and all L docs (non-relevant: preference without relevance)
+  - mean normalised rank of all L docs, (rank - 1) / (n - 1): 0 = top, 0.5 = middle, comparable across
+    pool sizes (the only measure for the all-non-relevant setting, where the others are undefined)
 Label weights: "equal" (1:0.5, 3:0.5, as in our PEER) and "linear" (proportional to the gain:
 1:0.25, 3:0.75), the linear interpolation over relevance labels Robert asked for.
 Rows with lang = "all" hold the usual PEER@20 over all languages and AWRF (Sapiezynski et al., 2019):
 1 - JSD(exposure share per language, relevance share per language), same exposure as logEUR: unsigned,
 higher = fairer.
 
+--public: the public NeuCLIRBench MLIR runs prepared by evaluate_public_runs.py instead (fusion3 top 100
+in fusion order: not language-balanced, not shuffled; compare with the fusion3 input row).
+
 Usage:
     python evaluate_per_language.py --setting fusion3_top100_seed42
+    python evaluate_per_language.py --setting fusion3_top100_seed42 --public
 """
 import argparse
 import math
@@ -46,7 +52,8 @@ def cliffs_delta(ranking, qrels, lang_mapping, lang, weights):
 def log_eur(ranking, qrels, lang_mapping, lang):
     exposure = {d: 1 / math.log2(i + 2) for i, d in enumerate(ranking)}
     in_lang = [d for d in ranking if lang_mapping[d] == lang]
-    utility = sum(qrels.get(d, 0) for d in in_lang) / sum(qrels.get(d, 0) for d in ranking)
+    total = sum(qrels.get(d, 0) for d in ranking)
+    utility = sum(qrels.get(d, 0) for d in in_lang) / total if total else 0
     return math.log(sum(exposure[d] for d in in_lang) / sum(exposure.values()) / utility) if utility else np.nan
 
 
@@ -69,45 +76,57 @@ def mean_ranks(rankings, qrels, lang_mapping, lang):
             if lang_mapping[d] == lang:
                 ranks["rel" if qrels[qid].get(d, 0) > 0 else "nonrel"].append(i)
                 ranks["all"].append(i)
-    return {k: float(np.mean(v)) for k, v in ranks.items()}
+                ranks["norm"].append((i - 1) / (len(ranking) - 1))
+    return {k: float(np.mean(ranks[k])) if ranks[k] else np.nan for k in ["rel", "nonrel", "all", "norm"]}
 
 
 def main():
     parser = argparse.ArgumentParser(description="Per-language (one-vs-all) fairness measures")
     parser.add_argument("--setting", type=str, required=True)
     parser.add_argument("--max_tokens", type=int, default=128)
+    parser.add_argument("--public", action="store_true", help="public NeuCLIRBench runs (evaluate_public_runs.py)")
     args = parser.parse_args()
 
-    cand_dir = CANDIDATES_DIR / args.setting
-    lang_mapping = read_json(cand_dir / "lang_mapping.json")
-    qrels_path = cand_dir / "qrels_candidates.txt"
+    if args.public:
+        from evaluate_public_runs import OUT_DIR, RUNS
+        lang_mapping = read_json(OUT_DIR / "lang_mapping.json")
+        qrels_path = OUT_DIR / "qrels_pool.txt"
+        runs = [(name, OUT_DIR / f"{handle}_mlir_pool.trec") for handle, name in RUNS.items()]
+        out_name = "per_language_neuclirbench_runs.tsv"
+    else:
+        cand_dir = CANDIDATES_DIR / args.setting
+        lang_mapping = read_json(cand_dir / "lang_mapping.json")
+        qrels_path = cand_dir / "qrels_candidates.txt"
+        runs = [("input (shuffled)", cand_dir / "candidates.trec")] + \
+               [(m, ranking_path(args.setting, args.max_tokens, m)) for m in ALL_MODELS]
+        out_name = f"per_language_{args.setting}.tsv"
     qrels = load_qrels(qrels_path)
-    runs = [("input (shuffled)", cand_dir / "candidates.trec")] + \
-           [(m, ranking_path(args.setting, args.max_tokens, m)) for m in ALL_MODELS]
+    has_rel = any(r > 0 for docs in qrels.values() for r in docs.values())
+    peer20 = lambda path, mapping, w: (f"{evaluate(path, qrels_path, mapping, w)['PEER@20']:.4f}"
+                                       if has_rel else "nan")
 
     header = ["run", "lang"] + [f"{m}_{w}" for m in ["PEER@20", "cliffs_delta"] for w in WEIGHTS] + \
-             ["logEUR", "mean_rank_rel", "mean_rank_nonrel", "mean_rank_all", "AWRF"]
+             ["logEUR", "mean_rank_rel", "mean_rank_nonrel", "mean_rank_all", "norm_rank_all", "AWRF"]
     rows = [header]
     for name, path in runs:
         if not path.exists():
             print(f"Skipping {name}: {path} not found")
             continue
         rankings = {q: [c["docid"] for c in cs] for q, cs in load_ranking_trec(path).items()}
-        rows.append([name, "all"] + [f"{evaluate(path, qrels_path, lang_mapping, w)['PEER@20']:.4f}"
-                                     for w in WEIGHTS.values()] + [""] * 6 +
+        rows.append([name, "all"] + [peer20(path, lang_mapping, w) for w in WEIGHTS.values()] + [""] * 7 +
                     [f"{np.nanmean([awrf(r, qrels[q], lang_mapping) for q, r in rankings.items()]):.4f}"])
         for lang in LANGS:
             binary = {d: lang if l == lang else "other" for d, l in lang_mapping.items()}
-            peer = [evaluate(path, qrels_path, binary, w)["PEER@20"] for w in WEIGHTS.values()]
+            peer = [peer20(path, binary, w) for w in WEIGHTS.values()]
             delta = [np.nanmean([cliffs_delta(r, qrels[q], lang_mapping, lang, w) for q, r in rankings.items()])
                      for w in WEIGHTS.values()]
             eur = np.nanmean([log_eur(r, qrels[q], lang_mapping, lang) for q, r in rankings.items()])
             mr = mean_ranks(rankings, qrels, lang_mapping, lang)
-            rows.append([name, lang] + [f"{v:.4f}" for v in peer + delta + [eur]] +
-                        [f"{mr[k]:.1f}" for k in ["rel", "nonrel", "all"]] + [""])
+            rows.append([name, lang] + peer + [f"{v:.4f}" for v in delta + [eur]] +
+                        [f"{mr[k]:.1f}" for k in ["rel", "nonrel", "all"]] + [f"{mr['norm']:.3f}", ""])
         print("\n".join("\t".join(r) for r in rows[-4:]))
 
-    out_path = DATA_LOCATION / "results" / f"per_language_{args.setting}.tsv"
+    out_path = DATA_LOCATION / "results" / out_name
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text("\n".join("\t".join(r) for r in rows) + "\n", encoding="utf-8")
     print(f"Saved to {out_path}")

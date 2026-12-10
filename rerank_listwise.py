@@ -5,16 +5,20 @@ the reranker as in llm-clir's rankgpt.py. RankZephyr uses ZephyrReranker() as be
 other models RankListwiseOSLLM with the flags in common.MODELS. Tensor parallel over all
 visible GPUs. The window-level prompts and outputs are saved next to the ranking.
 
---passes N > 1 slides the reranker over its own output N times (as rank_llm's num_passes) and
-saves the ranking after every pass in passes/pass_XX.trec next to mlir.trec (left untouched).
+--pass_index k (k >= 1) reranks the ranking after pass k-1 (pass 0 = input) once more and writes
+passes/pass_XX.trec next to mlir.trec (left untouched). One pass per process: rank_llm's async vLLM
+engine dies after the first rerank_batch call and the failed windows are skipped silently, so a second
+call in the same process returns its input unchanged. Every query must have all its windows (checked).
 
 Usage:
     CUDA_VISIBLE_DEVICES=0   python rerank_listwise.py --model first_qwen3_8b --setting fusion3_top100_seed42
-    CUDA_VISIBLE_DEVICES=0   python rerank_listwise.py --model first_qwen3_8b --setting fusion3_top100_seed42 --passes 20
     CUDA_VISIBLE_DEVICES=0,1 python rerank_listwise.py --model rankqwen_32b   --setting fusion3_top100_seed42
+    for k in $(seq 1 20); do
+      CUDA_VISIBLE_DEVICES=0 python rerank_listwise.py --model first_qwen3_8b --setting fusion3_top100_seed42 --pass_index $k
+    done
 """
 import argparse
-import copy
+import math
 import os
 
 # FlashInfer's sampler fails to JIT-compile on our server; not needed for greedy decoding
@@ -37,10 +41,10 @@ def _from_engine_args_nccl_all_reduce(engine_args, *args, **kwargs):
 
 vllm.AsyncLLMEngine.from_engine_args = staticmethod(_from_engine_args_nccl_all_reduce)
 
-from rank_llm.data import DataWriter, Request, read_requests_from_file
+from rank_llm.data import DataWriter, read_requests_from_file
 from rank_llm.rerank.listwise import RankListwiseOSLLM, ZephyrReranker
 
-from common import MODELS, input_dir, ranking_path
+from common import MODELS, input_dir, load_ranking_trec, ranking_path
 
 
 def process_file(input_path, output_path, reranker):
@@ -60,15 +64,23 @@ def process_file(input_path, output_path, reranker):
     writer.write_inference_invocations_history(str(output_path.parent / "invocations.json"))
 
 
-def rerank_passes(input_path, out_dir, reranker, passes):
-    """Rerank the output of the previous pass again, as in rank_llm's retrieve_and_rerank (num_passes)."""
+def rerank_pass(input_path, out_dir, reranker, k, window=20, stride=10):
     requests = read_requests_from_file(str(input_path))
+    if k > 1:
+        prev = load_ranking_trec(out_dir / f"pass_{k - 1:02d}.trec")
+        for r in requests:
+            by_id = {c.docid: c for c in r.candidates}
+            r.candidates = [by_id[c["docid"]] for c in prev[r.query.qid]]
+            for i, c in enumerate(r.candidates):
+                c.score = float(len(r.candidates) - i)
+
+    results = reranker.rerank_batch(requests=requests, populate_invocations_history=True)
+    for r in results:
+        n_windows = max(1, math.ceil((len(r.candidates) - window) / stride) + 1)
+        assert len(r.invocations_history) == n_windows, \
+            f"query {r.query.qid}: {len(r.invocations_history)} of {n_windows} windows ran (vLLM engine died?)"
     out_dir.mkdir(parents=True, exist_ok=True)
-    for p in range(1, passes + 1):
-        results = reranker.rerank_batch(requests=requests)
-        DataWriter(results).write_in_trec_eval_format(str(out_dir / f"pass_{p:02d}.trec"))
-        requests = [Request(copy.deepcopy(r.query), copy.deepcopy(r.candidates)) for r in results]
-        print(f"pass {p}/{passes} done")
+    DataWriter(results).write_in_trec_eval_format(str(out_dir / f"pass_{k:02d}.trec"))
 
 
 def main():
@@ -76,7 +88,7 @@ def main():
     parser.add_argument("--model", type=str, required=True, choices=list(MODELS))
     parser.add_argument("--setting", type=str, required=True, help="e.g. fusion3_top100_seed42")
     parser.add_argument("--max_tokens", type=int, default=128)
-    parser.add_argument("--passes", type=int, default=1)
+    parser.add_argument("--pass_index", type=int, default=0, help="k >= 1: rerank the ranking after pass k-1")
     args = parser.parse_args()
 
     if args.model == "rankzephyr":
@@ -88,9 +100,9 @@ def main():
 
     input_path = input_dir(args.setting, args.max_tokens, args.model) / "mlir.jsonl"
     output_path = ranking_path(args.setting, args.max_tokens, args.model)
-    if args.passes > 1:
-        rerank_passes(input_path, output_path.parent / "passes", reranker, args.passes)
-        print(f"Results saved to {output_path.parent / 'passes'}")
+    if args.pass_index:
+        rerank_pass(input_path, output_path.parent / "passes", reranker, args.pass_index)
+        print(f"Pass {args.pass_index} saved to {output_path.parent / 'passes'}")
     else:
         process_file(input_path, output_path, reranker)
         print(f"Results saved to {output_path}")

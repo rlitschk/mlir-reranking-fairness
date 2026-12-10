@@ -9,7 +9,9 @@ Per language L (one-vs-all: L vs. the other two languages), averaged over querie
   - mean rank of relevant, non-relevant and all L docs (non-relevant: preference without relevance)
 Label weights: "equal" (1:0.5, 3:0.5, as in our PEER) and "linear" (proportional to the gain:
 1:0.25, 3:0.75), the linear interpolation over relevance labels Robert asked for.
-Rows with lang = "all" hold the usual PEER@20 over all languages.
+Rows with lang = "all" hold the usual PEER@20 over all languages and AWRF (Sapiezynski et al., 2019):
+1 - JSD(exposure share per language, relevance share per language), same exposure as logEUR: unsigned,
+higher = fairer.
 
 Usage:
     python evaluate_per_language.py --setting fusion3_top100_seed42
@@ -48,6 +50,18 @@ def log_eur(ranking, qrels, lang_mapping, lang):
     return math.log(sum(exposure[d] for d in in_lang) / sum(exposure.values()) / utility) if utility else np.nan
 
 
+def awrf(ranking, qrels, lang_mapping):
+    exposure = np.array([sum(1 / math.log2(i + 2) for i, d in enumerate(ranking) if lang_mapping[d] == lang)
+                         for lang in LANGS])
+    utility = np.array([sum(qrels.get(d, 0) for d in ranking if lang_mapping[d] == lang) for lang in LANGS])
+    if not utility.sum():
+        return np.nan
+    p, q = exposure / exposure.sum(), utility / utility.sum()
+    m = (p + q) / 2
+    kl = lambda a, b: sum(x * math.log2(x / y) for x, y in zip(a, b) if x > 0)
+    return 1 - (kl(p, m) + kl(q, m)) / 2
+
+
 def mean_ranks(rankings, qrels, lang_mapping, lang):
     ranks = defaultdict(list)
     for qid, ranking in rankings.items():
@@ -72,7 +86,7 @@ def main():
            [(m, ranking_path(args.setting, args.max_tokens, m)) for m in ALL_MODELS]
 
     header = ["run", "lang"] + [f"{m}_{w}" for m in ["PEER@20", "cliffs_delta"] for w in WEIGHTS] + \
-             ["logEUR", "mean_rank_rel", "mean_rank_nonrel", "mean_rank_all"]
+             ["logEUR", "mean_rank_rel", "mean_rank_nonrel", "mean_rank_all", "AWRF"]
     rows = [header]
     for name, path in runs:
         if not path.exists():
@@ -80,7 +94,8 @@ def main():
             continue
         rankings = {q: [c["docid"] for c in cs] for q, cs in load_ranking_trec(path).items()}
         rows.append([name, "all"] + [f"{evaluate(path, qrels_path, lang_mapping, w)['PEER@20']:.4f}"
-                                     for w in WEIGHTS.values()] + [""] * 6)
+                                     for w in WEIGHTS.values()] + [""] * 6 +
+                    [f"{np.nanmean([awrf(r, qrels[q], lang_mapping) for q, r in rankings.items()]):.4f}"])
         for lang in LANGS:
             binary = {d: lang if l == lang else "other" for d, l in lang_mapping.items()}
             peer = [evaluate(path, qrels_path, binary, w)["PEER@20"] for w in WEIGHTS.values()]
@@ -89,7 +104,7 @@ def main():
             eur = np.nanmean([log_eur(r, qrels[q], lang_mapping, lang) for q, r in rankings.items()])
             mr = mean_ranks(rankings, qrels, lang_mapping, lang)
             rows.append([name, lang] + [f"{v:.4f}" for v in peer + delta + [eur]] +
-                        [f"{mr[k]:.1f}" for k in ["rel", "nonrel", "all"]])
+                        [f"{mr[k]:.1f}" for k in ["rel", "nonrel", "all"]] + [""])
         print("\n".join("\t".join(r) for r in rows[-4:]))
 
     out_path = DATA_LOCATION / "results" / f"per_language_{args.setting}.tsv"

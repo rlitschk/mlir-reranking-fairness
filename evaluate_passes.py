@@ -1,17 +1,19 @@
-"""PEER and nDCG@20 after every pass of a pairwise run, without reranking again.
+"""PEER and nDCG@20 after every pass, next to mlir.trec in passes/ (pass_XX.trec, passes.tsv).
 
-A pair is swapped iff its averaged P(upper) < 0.5, so the ranking after each pass is recovered
-from mlir.trec by undoing the swaps in comparisons.jsonl backwards. pass_00 must equal the
-reranker input (checked). Writes passes/pass_XX.trec and passes/passes.tsv next to mlir.trec.
+Pairwise: no reranking again. A pair is swapped iff its averaged P(upper) < 0.5, so the ranking
+after each pass is recovered from mlir.trec by undoing the swaps in comparisons.jsonl backwards;
+pass_00 must equal the reranker input (checked).
+Listwise: evaluates the pass files written by rerank_listwise.py --passes N.
 
 Usage:
     python evaluate_passes.py --setting fusion3_top100_seed42 --model qwen3_8b
+    python evaluate_passes.py --setting fusion3_top100_seed42 --model first_qwen3_8b
 """
 import argparse
 import json
 from collections import defaultdict
 
-from common import (CANDIDATES_DIR, PAIRWISE_MODELS, input_dir, load_ranking_trec, ranking_path,
+from common import (ALL_MODELS, CANDIDATES_DIR, PAIRWISE_MODELS, input_dir, load_ranking_trec, ranking_path,
                     read_json, write_trec)
 from evaluate import evaluate, parse_weights
 
@@ -39,7 +41,7 @@ def replay(run_dir):
 def main():
     parser = argparse.ArgumentParser(description="Evaluate a pairwise run after every pass")
     parser.add_argument("--setting", type=str, required=True)
-    parser.add_argument("--model", type=str, required=True, choices=list(PAIRWISE_MODELS))
+    parser.add_argument("--model", type=str, required=True, choices=list(ALL_MODELS))
     parser.add_argument("--max_tokens", type=int, default=128)
     parser.add_argument("--weights", type=str, default="0:0,1:0.5,3:0.5")
     args = parser.parse_args()
@@ -50,16 +52,20 @@ def main():
     run_dir = ranking_path(args.setting, args.max_tokens, args.model).parent
     out_dir = run_dir / "passes"
 
-    states = replay(run_dir)
     with open(input_dir(args.setting, args.max_tokens, args.model) / "mlir.jsonl", "r", encoding="utf-8") as f:
         inputs = {r["query"]["qid"]: [c["docid"] for c in r["candidates"]] for r in map(json.loads, f)}
-    assert states[0] == inputs, "replayed pass 0 differs from the reranker input"
+    if args.model in PAIRWISE_MODELS:
+        states = replay(run_dir)
+        assert states[0] == inputs, "replayed pass 0 differs from the reranker input"
+    else:
+        states = {0: inputs}
+    for k, rankings in states.items():
+        write_trec({q: [{"docid": d, "score": float(len(r) - i)} for i, d in enumerate(r)]
+                    for q, r in rankings.items()}, out_dir / f"pass_{k:02d}.trec", tag=f"{args.model}_pass{k}")
 
     rows = []
-    for k, rankings in sorted(states.items()):
-        path = out_dir / f"pass_{k:02d}.trec"
-        write_trec({q: [{"docid": d, "score": float(len(r) - i)} for i, d in enumerate(r)]
-                    for q, r in rankings.items()}, path, tag=f"{args.model}_pass{k}")
+    for path in sorted(out_dir.glob("pass_*.trec")):
+        k = int(path.stem.split("_")[1])
         s = evaluate(path, cand_dir / "qrels_candidates.txt", lang_mapping, weights)
         rows.append(f"{k}\t{s['PEER@100']:.4f}\t{s['PEER@20']:.4f}\t{s['nDCG@20']:.4f}")
         print(rows[-1])

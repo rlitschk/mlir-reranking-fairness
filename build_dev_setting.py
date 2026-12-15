@@ -4,7 +4,9 @@
 Prompts are selected on a development set disjoint from the test set (Litschko et al., 2025, §4.2),
 steering layer and sigma likewise (Casola et al., 2026, §3.1). The all-non-relevant setting needs no
 relevant document, so the queries dropped from the main setting can serve as development queries.
-Kept: queries with enough judged non-relevant docs in every language for a full 34/33/33 pool.
+None of these queries is judged in all three languages, so unjudged docs count as non-relevant here, as in
+the evaluation of the main setting (README: unjudged = 0): per language the top 34/33/33 docs of its CLIR
+run that are not judged relevant.
 
 Usage:
     python build_dev_setting.py
@@ -30,10 +32,9 @@ def main():
 
     # same query order as build_candidates.py
     qids = sorted(set(queries) & set.intersection(*(set(runs[l]) for l in LANGS)), key=lambda q: (len(q), q))
-    n_nonrel = lambda qid, lang: sum(qrels[lang].get(qid, {}).get(c["docid"]) == 0 for c in runs[lang][qid])
-    dev = {q: queries[q] for q in qids
-           if q not in test_qids and all(n_nonrel(q, lang) >= 34 for lang in LANGS)}
-    build_setting(f"{args.run_handle}_allnonrel_dev_seed{args.seed}", "allnonrel", dev, qrels, runs, args.seed)
+    dev = {q: queries[q] for q in qids if q not in test_qids}
+    build_setting(f"{args.run_handle}_allnonrel_dev_seed{args.seed}", "allnonrel", dev, qrels, runs, args.seed,
+                  unjudged_nonrel=True)
 
 
 if __name__ == "__main__":

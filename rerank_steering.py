@@ -11,10 +11,11 @@ FIRST first-token logits / RankZephyr greedy generation, one pass. Only the back
 does not let us edit activations: SteeredListwiseLLM runs the Hugging Face model, one window at a time,
 with a baukit hook. sigma = 0 is the baseline with the same backend (run <model>_hf).
 
-Hyperparameters (Casola et al., 2026): layer and sigma are selected on the development setting, sigma in
-[-5, 5] with step 1, layers in the last quarter of the model (their run_*_seahorse.sh: layers 21-27 of
-28 for Llama-3.2-3B, 24-31 of 32 for aya-expanse-8b). --vector avg: their zero-shot multilingual vector,
-last layer, sigma = -2.5 (English prompt), no tuning.
+Hyperparameters: the default grid is SteerEval's (Casola et al., 2026): sigma in [-5, 5] with step 1, layers in
+the last quarter of the model (their run_*_seahorse.sh: layers 21-27 of 28 for Llama-3.2-3B, 24-31 of 32 for
+aya-expanse-8b). scripts/run_steering.sh searches a wider grid (--depths, --sigmas) and selects layer and sigma
+by cross-validation (select_steering.py). --vector avg: their zero-shot multilingual vector, last layer,
+sigma = -2.5 (English prompt), no tuning.
 
 Usage:
     CUDA_VISIBLE_DEVICES=0 python rerank_steering.py --model first_qwen3_8b --setting fusion3_allnonrel_dev_seed42
@@ -36,7 +37,7 @@ from rank_llm.rerank.listwise import RankListwiseOSLLM
 from transformers import AutoTokenizer
 
 from common import CANDIDATES_DIR, MODELS, VECTORS_DIR, input_dir, ranking_path, read_json
-from steering import add_to_prompt, layer_names, load_model, steering_vectors
+from steering import add_to_prompt, grid_layers, layer_names, load_model, run_name, steering_vectors
 
 
 class TokenizerOnly:
@@ -113,10 +114,6 @@ class SteeredListwiseLLM(RankListwiseOSLLM):
         return output, "", {"prompt_tokens": n_in, "completion_tokens": n_out, "total_tokens": n_in + n_out}
 
 
-def run_name(model, vector, target, layer, sigma):
-    return f"{model}_hf" if sigma == 0 else f"{model}_steer-{vector}-{target}_L{layer}_s{sigma:+g}"
-
-
 def main():
     parser = argparse.ArgumentParser(description="Listwise reranking with language steering")
     parser.add_argument("--model", type=str, required=True, choices=list(MODELS))
@@ -126,6 +123,8 @@ def main():
     parser.add_argument("--target", type=str, default="eng", choices=["eng", "multi"])
     parser.add_argument("--layers", type=int, nargs="+", default=None,
                         help="Default: last quarter of the layers; negative = from the end")
+    parser.add_argument("--depths", type=float, nargs="+", default=None,
+                        help="Relative layer depths instead of --layers, e.g. 0.25 0.5 0.75")
     parser.add_argument("--sigmas", type=float, nargs="+", default=list(range(-5, 6)))
     parser.add_argument("--max_queries", type=int, default=None, help="First N queries only")
     args = parser.parse_args()
@@ -133,7 +132,7 @@ def main():
     hf = MODELS[args.model]["hf"]
     model, _ = load_model(hf)
     names = layer_names(model)
-    layers = [l % len(names) for l in args.layers] if args.layers else range(3 * len(names) // 4, len(names))
+    layers = grid_layers(len(names), args.layers, args.depths)
     means = dict(np.load(VECTORS_DIR / f"{args.model}.npz"))
     # ZephyrReranker() = RankListwiseOSLLM with variable_passages=True and the default template
     flags = {"variable_passages": True} if args.model == "rankzephyr" else MODELS[args.model]["flags"]

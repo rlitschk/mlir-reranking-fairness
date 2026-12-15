@@ -37,6 +37,8 @@ the all-non-relevant setting, where an unbiased model ranks every language at 0.
 | Prompting: prompt pool (instruction to ignore the language), `--prompt k` | `prompts.py`, `rerank_listwise.py` |
 | Activation steering: mean activation per language on FLORES+ | `compute_language_vectors.py` |
 | Activation steering: rank_llm with a steered Hugging Face model | `steering.py`, `rerank_steering.py` |
+| Activation steering: PRP with a steered Hugging Face model | `rerank_pairwise_steering.py` |
+| Layer and sigma by 5-fold cross-validation; nDCG@20, logEUR and normalised rank on held-out queries | `select_steering.py` |
 | Language probe before / after steering | `probe_language.py` |
 | Mean normalised rank per language, spread, Welch's t-tests, nDCG@20 | `evaluate_parity.py` |
 | All steps for one model | `scripts/run_prompting.sh`, `scripts/run_steering.sh` |
@@ -53,8 +55,11 @@ Decisions and where they come from:
 | Steering vector = mean target activation - mean source activation per layer, on 500 FLORES pairs, mean over tokens | Casola et al. (2026), §3.1 and mainlp/steereval |
 | Target space: English (default) or the mean of the document languages (`--target multi`) | SteerEval; Robert's email |
 | Language-specific vectors (`lang`) and their average (`avg`, zero-shot: last layer, sigma -2.5) | Casola et al. (2026), §3.1, §5, Table 1 |
-| Vector added to every token of a document, with the vector of its language | meeting 11/12 ("at each token") |
-| Layer and sigma selected on the development setting: last quarter of the layers, sigma -5..5 step 1 | Casola et al. (2026), §3.1 and their run scripts |
+| Vector added to every token of a document, with the vector of its language; query and instruction unchanged | meetings 11/12 and 15/12 |
+| Grid: layers at 1/4 to 3/4 of the depth, sigma 2..8 (SteerEval's last quarter and sigma -5..5 had no effect on the development setting) | Casola et al. (2026), §3.1; our development runs |
+| Layer and sigma selected by 5-fold cross-validation over the main-setting queries (the development setting has no relevant documents) | our choice (standard when there is no development set with relevance labels) |
+| Selection: smallest logEUR range among runs with nDCG@20 >= 95% of the unsteered run | our choice (agreed 15/12); meeting 15/12: report nDCG and one fairness measure with a direction |
+| Fairness measure: logEUR per language, exposure 1/log2(rank + 1); all-non-relevant setting: utility share = document share | Singh & Joachims (2018); Raj & Ekstrand (2022) |
 | Model in the checkpoint's dtype (bf16), as vLLM in the main runs | rank_llm / vLLM default |
 | Selection criterion: spread (max - min) of the mean normalised ranks | Robert, meeting 11/12 (min, max or spread) |
 | Welch's t-test between languages, raw p-values | Robert and Goran, meeting 11/12 |

@@ -34,13 +34,15 @@ def all_relevant(qid, qrels, rng):
     return picked if len(picked[LANGS[0]]) >= MIN_PER_LANG else None
 
 
-def all_nonrelevant(qid, i, qrels, runs):
+def all_nonrelevant(qid, i, qrels, runs, unjudged_nonrel=False):
+    """unjudged_nonrel: count unjudged docs as non-relevant (build_dev_setting.py)."""
     quotas = lang_quotas(100, i)
+    default = 0 if unjudged_nonrel else None
     return {lang: [c["docid"] for c in runs[lang][qid]
-                   if qrels[lang].get(qid, {}).get(c["docid"]) == 0][:quotas[lang]] for lang in LANGS}
+                   if qrels[lang].get(qid, {}).get(c["docid"], default) == 0][:quotas[lang]] for lang in LANGS}
 
 
-def build_setting(setting, name, queries, qrels, runs, seed):
+def build_setting(setting, name, queries, qrels, runs, seed, unjudged_nonrel=False):
     """Build one setting for the given queries (also used by build_dev_setting.py)."""
     out_dir = CANDIDATES_DIR / setting
     candidates, lang_mapping, qrels_cand = {}, {}, {}
@@ -50,7 +52,7 @@ def build_setting(setting, name, queries, qrels, runs, seed):
             if picked is None:
                 continue
         else:
-            picked = all_nonrelevant(qid, i, qrels, runs)
+            picked = all_nonrelevant(qid, i, qrels, runs, unjudged_nonrel)
         pool = []
         for lang, docs in picked.items():
             lang_mapping.update({d: lang for d in docs})

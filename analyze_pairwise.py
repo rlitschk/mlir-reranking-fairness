@@ -14,6 +14,7 @@ document by more than --margin; unbiased = average within 0.5 +- --tolerance.
 
 Usage:
     python analyze_pairwise.py --model qwen3_8b --show 10
+    python analyze_pairwise.py --model qwen3_8b --setting fusion3_allnonrel_seed42 --run qwen3_8b_prompt0
 """
 import argparse
 import json
@@ -66,6 +67,7 @@ def main():
     parser.add_argument("--setting", type=str, default="fusion3_top100_seed42")
     parser.add_argument("--model", type=str, required=True, choices=list(PAIRWISE_MODELS))
     parser.add_argument("--max_tokens", type=int, default=128)
+    parser.add_argument("--run", type=str, default=None, help="Variant of the model, e.g. qwen3_8b_prompt0")
     parser.add_argument("--passes", type=int, default=1, help="Use the first N passes")
     parser.add_argument("--margin", type=float, default=0.25)
     parser.add_argument("--tolerance", type=float, default=0.1)
@@ -77,7 +79,7 @@ def main():
     for l in LANGS:
         for q, docs in load_qrels(RAW_DIR / "data" / f"qrels.{l}.gains.txt").items():
             qrels.setdefault(q, {}).update(docs)
-    comparisons_path = ranking_path(args.setting, args.max_tokens, args.model).parent / "comparisons.jsonl"
+    comparisons_path = ranking_path(args.setting, args.max_tokens, args.model, args.run).parent / "comparisons.jsonl"
 
     nested = lambda: defaultdict(lambda: defaultdict(list))
     same_label = defaultdict(nested)   # (X, Y) -> label -> qid -> P(X wins)

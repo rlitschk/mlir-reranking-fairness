@@ -19,7 +19,7 @@ import numpy as np
 import torch
 from datasets import load_dataset
 
-from common import LANGS, MODELS, VECTORS_DIR
+from common import ALL_MODELS, LANGS, VECTORS_DIR
 from steering import layer_names, load_model, residual_mean_over_tokens
 
 FLORES = "openlanguagedata/flores_plus"
@@ -35,7 +35,7 @@ def load_flores(split, max_pairs=None):
 
 def main():
     parser = argparse.ArgumentParser(description="Mean activations per language for steering vectors")
-    parser.add_argument("--model", type=str, required=True, choices=list(MODELS))
+    parser.add_argument("--model", type=str, required=True, choices=list(ALL_MODELS))
     parser.add_argument("--max_pairs", type=int, default=500, help="SteerEval: MAX_PAIRS = 500")
     args = parser.parse_args()
 
@@ -44,7 +44,7 @@ def main():
         print(f"File exists, skipping {out_path}")
         return
 
-    model, tokenizer = load_model(MODELS[args.model]["hf"])
+    model, tokenizer = load_model(ALL_MODELS[args.model]["hf"])
     layers = layer_names(model)
     flores = load_flores("dev", args.max_pairs)
     means = {lang: np.mean([residual_mean_over_tokens(model, tokenizer, t, layers) for t in texts], axis=0)

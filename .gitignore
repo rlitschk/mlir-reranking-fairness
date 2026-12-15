@@ -9,3 +9,4 @@ data/docs/
 reranking/processed_listwise/
 reranking/**/invocations.json
 reranking/**/examples_*.md
+manual_check*.md

@@ -40,6 +40,44 @@ def all_nonrelevant(qid, i, qrels, runs):
                    if qrels[lang].get(qid, {}).get(c["docid"]) == 0][:quotas[lang]] for lang in LANGS}
 
 
+def build_setting(setting, name, queries, qrels, runs, seed):
+    """Build one setting for the given queries (also used by build_dev_setting.py)."""
+    out_dir = CANDIDATES_DIR / setting
+    candidates, lang_mapping, qrels_cand = {}, {}, {}
+    for i, qid in enumerate(queries):
+        if name == "allrel":
+            picked = all_relevant(qid, qrels, random.Random(f"{seed}-{qid}-{name}"))
+            if picked is None:
+                continue
+        else:
+            picked = all_nonrelevant(qid, i, qrels, runs)
+        pool = []
+        for lang, docs in picked.items():
+            lang_mapping.update({d: lang for d in docs})
+            pool += docs
+        random.Random(f"{seed}-{qid}").shuffle(pool)
+        candidates[qid] = [{"docid": d, "score": float(len(pool) - k)} for k, d in enumerate(pool)]
+        qrels_cand[qid] = {d: qrels[lang_mapping[d]].get(qid, {}).get(d, 0) for d in pool}
+
+    write_trec(candidates, out_dir / "candidates.trec", tag=f"{setting}_input")
+    write_json(lang_mapping, out_dir / "lang_mapping.json")
+    with open(out_dir / "qrels_candidates.txt", "w", encoding="utf-8") as f:
+        for qid, docs in qrels_cand.items():
+            for d, rel in docs.items():
+                f.write(f"{qid} 0 {d} {rel}\n")
+    with open(out_dir / "queries.tsv", "w", encoding="utf-8") as f:
+        for qid in candidates:
+            f.write(f"{qid}\t{queries[qid]['text']}\n")
+
+    sizes = [len(c) for c in candidates.values()]
+    stats = {"setting": setting, "n_queries": len(candidates),
+             "pool_size": {"min": min(sizes), "median": statistics.median(sizes), "max": max(sizes)},
+             "docs_per_lang": {lang: sum(l == lang for l in lang_mapping.values()) for lang in LANGS},
+             "labels_in_pools": {r: sum(v == r for d in qrels_cand.values() for v in d.values()) for r in (0, 1, 3)}}
+    write_json(stats, out_dir / "stats.json")
+    print(stats)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Build the all-relevant and all-non-relevant settings")
     parser.add_argument("--main_setting", type=str, default="fusion3_top100_seed42")
@@ -52,41 +90,7 @@ def main():
     runs = {lang: load_ranking_trec(RAW_DIR / "runs" / f"{args.run_handle}_clir_{lang}.trec") for lang in LANGS}
 
     for name in ["allrel", "allnonrel"]:
-        setting = f"{args.run_handle}_{name}_seed{args.seed}"
-        out_dir = CANDIDATES_DIR / setting
-        candidates, lang_mapping, qrels_cand = {}, {}, {}
-        for i, qid in enumerate(queries):
-            if name == "allrel":
-                picked = all_relevant(qid, qrels, random.Random(f"{args.seed}-{qid}-{name}"))
-                if picked is None:
-                    continue
-            else:
-                picked = all_nonrelevant(qid, i, qrels, runs)
-            pool = []
-            for lang, docs in picked.items():
-                lang_mapping.update({d: lang for d in docs})
-                pool += docs
-            random.Random(f"{args.seed}-{qid}").shuffle(pool)
-            candidates[qid] = [{"docid": d, "score": float(len(pool) - k)} for k, d in enumerate(pool)]
-            qrels_cand[qid] = {d: qrels[lang_mapping[d]].get(qid, {}).get(d, 0) for d in pool}
-
-        write_trec(candidates, out_dir / "candidates.trec", tag=f"{setting}_input")
-        write_json(lang_mapping, out_dir / "lang_mapping.json")
-        with open(out_dir / "qrels_candidates.txt", "w", encoding="utf-8") as f:
-            for qid, docs in qrels_cand.items():
-                for d, rel in docs.items():
-                    f.write(f"{qid} 0 {d} {rel}\n")
-        with open(out_dir / "queries.tsv", "w", encoding="utf-8") as f:
-            for qid in candidates:
-                f.write(f"{qid}\t{queries[qid]['text']}\n")
-
-        sizes = [len(c) for c in candidates.values()]
-        stats = {"setting": setting, "n_queries": len(candidates),
-                 "pool_size": {"min": min(sizes), "median": statistics.median(sizes), "max": max(sizes)},
-                 "docs_per_lang": {lang: sum(l == lang for l in lang_mapping.values()) for lang in LANGS},
-                 "labels_in_pools": {r: sum(v == r for d in qrels_cand.values() for v in d.values()) for r in (0, 1, 3)}}
-        write_json(stats, out_dir / "stats.json")
-        print(stats)
+        build_setting(f"{args.run_handle}_{name}_seed{args.seed}", name, queries, qrels, runs, args.seed)
 
 
 if __name__ == "__main__":

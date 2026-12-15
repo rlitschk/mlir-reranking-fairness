@@ -25,6 +25,7 @@ HF_DOCS = "neuclir/neuclir1"    # document collection
 RAW_DIR = DATA_LOCATION / "raw"
 DOCS_DIR = DATA_LOCATION / "docs"
 CANDIDATES_DIR = DATA_LOCATION / "candidates"
+VECTORS_DIR = DATA_LOCATION / "steering"   # per-language mean activations (compute_language_vectors.py)
 
 # Listwise rerankers: Hugging Face checkpoint and rank_llm flags (see README).
 MODELS = {
@@ -55,10 +56,11 @@ def input_dir(setting, max_tokens, model):
     return RERANKING_BASE / "processed_listwise" / "neuclir" / f"{setting}_tok{max_tokens}_{model}"
 
 
-def ranking_path(setting, max_tokens, model):
+def ranking_path(setting, max_tokens, model, run=None):
+    """run: a variant of the model (prompt, steering), stored next to the plain run (run = model)."""
     paradigm = "pairwise" if model in PAIRWISE_MODELS else "listwise"
     return (RERANKING_BASE / "rankings" / paradigm / "neuclir"
-            / f"{setting}_tok{max_tokens}_{model}" / model / "mlir.trec")
+            / f"{setting}_tok{max_tokens}_{model}" / (run or model) / "mlir.trec")
 
 
 def load_queries_tsv(path):

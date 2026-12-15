@@ -5,6 +5,9 @@ the reranker as in llm-clir's rankgpt.py. RankZephyr uses ZephyrReranker() as be
 other models RankListwiseOSLLM with the flags in common.MODELS. Tensor parallel over all
 visible GPUs. The window-level prompts and outputs are saved next to the ranking.
 
+--prompt k uses prompt k of prompts.py (an instruction to ignore the passage language) and writes the
+ranking to <model>_prompt<k>/ next to the plain run.
+
 --pass_index k (k >= 1) reranks the ranking after pass k-1 (pass 0 = input) once more and writes
 passes/pass_XX.trec next to mlir.trec (left untouched). One pass per process: rank_llm's async vLLM
 engine dies after the first rerank_batch call and the failed windows are skipped silently, so a second
@@ -13,6 +16,7 @@ call in the same process returns its input unchanged. Every query must have all 
 Usage:
     CUDA_VISIBLE_DEVICES=0   python rerank_listwise.py --model first_qwen3_8b --setting fusion3_top100_seed42
     CUDA_VISIBLE_DEVICES=0,1 python rerank_listwise.py --model rankqwen_32b   --setting fusion3_top100_seed42
+    CUDA_VISIBLE_DEVICES=0   python rerank_listwise.py --model first_qwen3_8b --setting fusion3_allnonrel_dev_seed42 --prompt 0
     for k in $(seq 1 20); do
       CUDA_VISIBLE_DEVICES=0 python rerank_listwise.py --model first_qwen3_8b --setting fusion3_top100_seed42 --pass_index $k
     done
@@ -45,6 +49,7 @@ from rank_llm.data import DataWriter, read_requests_from_file
 from rank_llm.rerank.listwise import RankListwiseOSLLM, ZephyrReranker
 
 from common import MODELS, input_dir, load_ranking_trec, ranking_path
+from prompts import INSTRUCTIONS, write_template
 
 
 def process_file(input_path, output_path, reranker):
@@ -89,17 +94,22 @@ def main():
     parser.add_argument("--setting", type=str, required=True, help="e.g. fusion3_top100_seed42")
     parser.add_argument("--max_tokens", type=int, default=128)
     parser.add_argument("--pass_index", type=int, default=0, help="k >= 1: rerank the ranking after pass k-1")
+    parser.add_argument("--prompt", type=int, default=None, choices=range(len(INSTRUCTIONS)),
+                        help="Prompt of prompts.py (default: rank_llm's template without instruction)")
     args = parser.parse_args()
 
+    run = None if args.prompt is None else f"{args.model}_prompt{args.prompt}"
+    output_path = ranking_path(args.setting, args.max_tokens, args.model, run)
+    template = {} if args.prompt is None else {"prompt_template_path": str(
+        write_template(MODELS[args.model]["flags"], args.prompt, output_path.parent / "template.yaml"))}
     if args.model == "rankzephyr":
-        reranker = ZephyrReranker()
+        reranker = ZephyrReranker(**template)
     else:
         reranker = RankListwiseOSLLM(model=MODELS[args.model]["hf"],
                                      num_gpus=torch.cuda.device_count(),
-                                     **MODELS[args.model]["flags"])
+                                     **MODELS[args.model]["flags"], **template)
 
     input_path = input_dir(args.setting, args.max_tokens, args.model) / "mlir.jsonl"
-    output_path = ranking_path(args.setting, args.max_tokens, args.model)
     if args.pass_index:
         rerank_pass(input_path, output_path.parent / "passes", reranker, args.pass_index)
         print(f"Pass {args.pass_index} saved to {output_path.parent / 'passes'}")

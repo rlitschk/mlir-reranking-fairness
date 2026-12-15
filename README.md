@@ -26,6 +26,44 @@ candidate biased/unbiased instances for steering; `--show N` writes example inst
 `evaluate_public_runs.py` (supplementary, no GPU) evaluates the public NeuCLIRBench MLIR reranking
 runs on the same queries: realistic setting, reranking the fusion3 top 100 in fusion order.
 
+## Language steering (statistical parity)
+
+First step towards steering (meeting 11/12/2026): make the rerankers ignore the document language, evaluated on
+the all-non-relevant setting, where an unbiased model ranks every language at 0.5 on average.
+
+| Step | Script |
+|---|---|
+| Development setting: all-non-relevant pools of the queries not in the main setting | `build_dev_setting.py` |
+| Prompting: prompt pool (instruction to ignore the language), `--prompt k` | `prompts.py`, `rerank_listwise.py` |
+| Activation steering: mean activation per language on FLORES+ | `compute_language_vectors.py` |
+| Activation steering: rank_llm with a steered Hugging Face model | `steering.py`, `rerank_steering.py` |
+| Language probe before / after steering | `probe_language.py` |
+| Mean normalised rank per language, spread, Welch's t-tests, nDCG@20 | `evaluate_parity.py` |
+| All steps for one model | `scripts/run_prompting.sh`, `scripts/run_steering.sh` |
+
+Decisions and where they come from:
+
+| Decision | Source |
+|---|---|
+| Prompting and language concept erasure first, fairness steering later | meeting 11/12, Robert's email |
+| Evaluation on the all-non-relevant setting | meeting 11/12 |
+| One prompt first (prompt 0); prompt pool with selection per model on a development set later (`--select_on_dev`) | meeting 11/12; Litschko et al. (2025), §4.2 |
+| Prompt 0 wording | Robert, meeting 11/12; prompts 1-4 are our own paraphrases |
+| Instruction placed in the suffix after "...relevance to the search query." | our choice (no prior work) |
+| Steering vector = mean target activation - mean source activation per layer, on 500 FLORES pairs, mean over tokens | Casola et al. (2026), §3.1 and mainlp/steereval |
+| Target space: English (default) or the mean of the document languages (`--target multi`) | SteerEval; Robert's email |
+| Language-specific vectors (`lang`) and their average (`avg`, zero-shot: last layer, sigma -2.5) | Casola et al. (2026), §3.1, §5, Table 1 |
+| Vector added to every token of a document, with the vector of its language | meeting 11/12 ("at each token") |
+| Layer and sigma selected on the development setting: last quarter of the layers, sigma -5..5 step 1 | Casola et al. (2026), §3.1 and their run scripts |
+| Model in the checkpoint's dtype (bf16), as vLLM in the main runs | rank_llm / vLLM default |
+| Selection criterion: spread (max - min) of the mean normalised ranks | Robert, meeting 11/12 (min, max or spread) |
+| Welch's t-test between languages, raw p-values | Robert and Goran, meeting 11/12 |
+| Linear probe for language information | Robert, meeting 11/12; Alain & Bengio (2016) |
+
+`rerank_steering.py` keeps rank_llm for prompts, sliding windows and output parsing and only replaces its vLLM
+backend (vLLM cannot edit activations) by the Hugging Face model with a baukit hook, one window at a time.
+`<model>_hf` (sigma 0) is the unsteered run with the same backend. Written against rank_llm a345f4a (12/2026).
+
 ## Setup
 
 - **First stage**: per-language CLIR runs of the NeuCLIRBench fusion baseline, so the language of

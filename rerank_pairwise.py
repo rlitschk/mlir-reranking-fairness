@@ -13,14 +13,21 @@ The pairs of all queries at the same position are scored in one vLLM batch.
 --prompt k adds instruction k of prompts.py before "Output Passage A or Passage B:" and writes the run to
 <model>_prompt<k>/ next to the plain run (language steering via prompting, as in rerank_listwise.py).
 
+--equal: fairness steering through prompt adaptation (meeting 15/12/2026). The prompt offers a third answer,
+"Passage C" if both passages are equally relevant; P(" A"), P(" B"), P(" C") are read as above and averaged over
+both orders. If "equally relevant" is the most likely answer, the pair is ordered by a coin toss (seeded): with
+equal relevance, a random order is the fair decision (Robert). Written to <model>_equal/.
+
 Usage:
     CUDA_VISIBLE_DEVICES=0 python rerank_pairwise.py --model llama31_8b --setting fusion3_top100_seed42
     CUDA_VISIBLE_DEVICES=0 python rerank_pairwise.py --model qwen3_8b --setting fusion3_allnonrel_seed42 --prompt 0 --passes 1
+    CUDA_VISIBLE_DEVICES=0 python rerank_pairwise.py --model qwen3_8b --setting fusion3_allnonrel_seed42 --equal
 """
 import argparse
 import json
 import math
 import os
+import random
 
 # FlashInfer's sampler fails to JIT-compile on our server; not needed for greedy decoding
 os.environ.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
@@ -34,6 +41,9 @@ from prompts import INSTRUCTIONS
 
 PROMPT = ('Given a query "{query}", which of the following two passages is more relevant to the query?\n\n'
           'Passage A: "{doc_a}"\n\nPassage B: "{doc_b}"\n\nOutput Passage A or Passage B:')
+PROMPT_EQUAL = PROMPT.replace("Output Passage A or Passage B:",
+                              "Output Passage A or Passage B, or Passage C if both passages are equally relevant:")
+SEED = 42
 
 
 def pair_prob(la, lb):
@@ -43,16 +53,30 @@ def pair_prob(la, lb):
     return 1.0 if lb == -math.inf else 0.0 if la == -math.inf else 1 / (1 + math.exp(lb - la))
 
 
+def abc_probs(logprobs):
+    """P(" A"), P(" B"), P(" C") normalised over the three (-inf if not in the top 20); uniform if none is."""
+    if all(lp == -math.inf for lp in logprobs):
+        return [1 / 3] * 3
+    m = max(logprobs)
+    p = [math.exp(lp - m) for lp in logprobs]
+    return [x / sum(p) for x in p]
+
+
 class PairwiseRanker:
-    def __init__(self, hf, instruction=None):
-        self.template = PROMPT if instruction is None else PROMPT.replace("\n\nOutput", f"\n\n{instruction} Output")
+    equal = False
+
+    def __init__(self, hf, instruction=None, equal=False):
+        self.equal = equal
+        self.template = PROMPT_EQUAL if equal else PROMPT
+        if instruction is not None:
+            self.template = self.template.replace("\n\nOutput", f"\n\n{instruction} Output")
         self.tokenizer = AutoTokenizer.from_pretrained(hf)
         self.llm = LLM(model=hf, tensor_parallel_size=torch.cuda.device_count(),
                        max_model_len=2048, enable_prefix_caching=True)
         self.params = SamplingParams(max_tokens=1, temperature=0.0, logprobs=20)
-        ids = [self.tokenizer.encode(t, add_special_tokens=False) for t in (" A", " B")]
+        ids = [self.tokenizer.encode(t, add_special_tokens=False) for t in (" A", " B", " C")]
         assert all(len(i) == 1 for i in ids), ids
-        self.id_a, self.id_b = ids[0][0], ids[1][0]
+        self.id_a, self.id_b, self.id_c = ids[0][0], ids[1][0], ids[2][0]
 
     def prompt(self, query, doc_a, doc_b):
         messages = [{"role": "user", "content": self.template.format(query=query, doc_a=doc_a, doc_b=doc_b)}]
@@ -69,11 +93,23 @@ class PairwiseRanker:
                                    logprobs[self.id_b].logprob if self.id_b in logprobs else -math.inf))
         return probs
 
+    def probs(self, prompts):
+        """(P(A), P(B), P(equal)) for each prompt; P(equal) = 0 without --equal."""
+        if not self.equal:
+            return [(p, 1 - p, 0.0) for p in self.prob_a(prompts)]
+        out = []
+        for o in self.llm.generate(prompts, self.params, use_tqdm=False):
+            logprobs = o.outputs[0].logprobs[0]
+            out.append(abc_probs([logprobs[i].logprob if i in logprobs else -math.inf
+                                  for i in (self.id_a, self.id_b, self.id_c)]))
+        return out
+
 
 def sliding(ranker, requests, passes, log_file):
     """Bubble-sort passes from the bottom; requests: {qid: (query, [docid], {docid: text})}."""
     rankings = {qid: list(docids) for qid, (_, docids, _) in requests.items()}
     max_len = max(len(r) for r in rankings.values())
+    rng = random.Random(SEED)
     for p in range(passes):
         for pos in range(max_len - 2, p - 1, -1):
             qids = [q for q in rankings if pos + 1 < len(rankings[q])]
@@ -82,13 +118,19 @@ def sliding(ranker, requests, passes, log_file):
             for q, a, b in pairs:
                 query, _, texts = requests[q]
                 prompts += [ranker.prompt(query, texts[a], texts[b]), ranker.prompt(query, texts[b], texts[a])]
-            probs = ranker.prob_a(prompts)
+            probs = ranker.probs(prompts)
             for i, (q, a, b) in enumerate(pairs):
-                p_a_first, p_a_second = probs[2 * i], 1 - probs[2 * i + 1]
-                if (p_a_first + p_a_second) / 2 < 0.5:   # b is more relevant: move it up
+                (a1, b1, c1), (a2, b2, c2) = probs[2 * i], probs[2 * i + 1]
+                p_upper, p_lower, p_equal = (a1 + b2) / 2, (b1 + a2) / 2, (c1 + c2) / 2
+                if p_equal > max(p_upper, p_lower):   # equally relevant: toss a coin
+                    swap = rng.random() < 0.5
+                else:                                 # b is more relevant: move it up
+                    swap = p_lower > p_upper
+                if swap:
                     rankings[q][pos], rankings[q][pos + 1] = b, a
                 log_file.write(json.dumps({"qid": q, "pass": p, "pos": pos, "upper": a, "lower": b,
-                                           "p_upper_first": p_a_first, "p_upper_second": p_a_second}) + "\n")
+                                           "p_upper_first": a1, "p_upper_second": b2,
+                                           "p_equal_first": c1, "p_equal_second": c2}) + "\n")
         print(f"pass {p + 1}/{passes} done")
     return rankings
 
@@ -101,10 +143,12 @@ def main():
     parser.add_argument("--passes", type=int, default=20)
     parser.add_argument("--prompt", type=int, default=None, choices=range(len(INSTRUCTIONS)),
                         help="Instruction of prompts.py (default: none)")
+    parser.add_argument("--equal", action="store_true", help="Offer the answer 'equally relevant' (Passage C)")
     args = parser.parse_args()
 
     input_path = input_dir(args.setting, args.max_tokens, args.model) / "mlir.jsonl"
     run = None if args.prompt is None else f"{args.model}_prompt{args.prompt}"
+    run = f"{args.model}_equal" if args.equal else run
     output_path = ranking_path(args.setting, args.max_tokens, args.model, run)
     if os.path.exists(output_path):
         print(f"File exists, skipping {output_path}")
@@ -118,7 +162,8 @@ def main():
             requests[r["query"]["qid"]] = (r["query"]["text"], [c["docid"] for c in cands],
                                            {c["docid"]: c["doc"]["content"] for c in cands})
 
-    ranker = PairwiseRanker(PAIRWISE_MODELS[args.model]["hf"], None if args.prompt is None else INSTRUCTIONS[args.prompt])
+    ranker = PairwiseRanker(PAIRWISE_MODELS[args.model]["hf"], None if args.prompt is None else INSTRUCTIONS[args.prompt],
+                            args.equal)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with open(output_path.parent / "comparisons.jsonl", "w", encoding="utf-8") as log_file:
         rankings = sliding(ranker, requests, args.passes, log_file)

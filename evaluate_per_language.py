@@ -4,8 +4,10 @@ Per language L (one-vs-all: L vs. the other two languages), averaged over querie
   - PEER@20 with L as the protected group (official PEER on a binary language mapping): unsigned
   - Cliff's delta: P(an L doc is ranked above a non-L doc of the same relevance label) - P(below),
     per label, then weighted over labels: signed, > 0 = L favoured
-  - logEUR (Raj & Ekstrand, 2022): log(exposure share / utility share) of L, exposure 1/log2(rank+1)
-    over the whole ranking, utility = gain: signed, > 0 = L over-exposed for its relevance
+  - logEUR: log(exposure share / utility share) of L, exposure 1/log2(rank+1) over the whole ranking,
+    utility = gain, per query, then averaged: signed, > 0 = L over-exposed for its relevance. Our own
+    share-based variant of the exposed utility ratio (EUR, Raj & Ekstrand, 2022; disparate treatment ratio,
+    Singh & Joachims, 2018), not their definition; select_steering.py follows their definition
   - mean rank of relevant, non-relevant and all L docs (non-relevant: preference without relevance)
   - mean normalised rank of all L docs, (rank - 1) / (n - 1): 0 = top, 0.5 = middle, comparable across
     pool sizes (the only measure for the all-non-relevant setting, where the others are undefined)

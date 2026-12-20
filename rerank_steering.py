@@ -106,8 +106,8 @@ class SteeredListwiseLLM(RankListwiseOSLLM):
                 output, _ = self._evaluate_logits(logits, (1, n))
                 n_out = 1
             else:
-                out = self.hf_model.generate(**enc, do_sample=False, min_new_tokens=self._get_min_output_tokens(n),
-                                             max_new_tokens=self._get_max_output_tokens(n))
+                out = self.hf_model.generate(**enc, do_sample=False, min_new_tokens=self.num_output_tokens(n),
+                                             max_new_tokens=self.num_output_tokens(n))   # rank_llm 0.26.0 has no _get_min/_get_max_output_tokens
                 out = out[0, enc.input_ids.shape[1]:]
                 output, n_out = self._tokenizer.decode(out, skip_special_tokens=True), len(out)
         n_in = enc.input_ids.shape[1]

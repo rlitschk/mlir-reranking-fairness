@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Language steering via activation steering (Casola et al., 2026, §3.1) for one listwise or pairwise model:
-# vectors from FLORES+, a grid of layers and sigmas on the main setting, layer and sigma selected by 5-fold
-# cross-validation (select_steering.py), the selected configurations on the all-non-relevant setting, report.
+# vectors from FLORES+, a grid of layers and sigmas on the realistic setting, layer and sigma selected by 5-fold
+# cross-validation (select_steering.py), the selected configurations on the two controlled settings (all relevant,
+# all non-relevant; report only, not used for selection), report.
 # Usage (from the repository root):
 #   bash scripts/run_steering.sh --model first_qwen3_8b --gpus 0
 #   bash scripts/run_steering.sh --model qwen3_8b --gpus 0 --passes 20
@@ -12,6 +13,7 @@ set -e
 MODEL=first_qwen3_8b
 GPUS=0
 MAIN=fusion3_top100_seed42
+ALLREL=fusion3_allrel_seed42
 PARITY=fusion3_allnonrel_seed42
 # SteerEval's grid (last quarter, sigma -5..5) had no effect for FIRST Qwen3 8B (dev runs, 15/12/2026); only
 # earlier layers with sigma >= 5 towards English did. So: layers from 1/4 to 3/4 of the depth, positive sigmas.
@@ -38,18 +40,19 @@ else
 fi
 
 CUDA_VISIBLE_DEVICES=$GPUS python compute_language_vectors.py --model "$MODEL"
-for SETTING in $MAIN $PARITY; do
+for SETTING in $MAIN $ALLREL $PARITY; do
   python processing_listwise.py --setting "$SETTING" --model "$MODEL"
 done
 
-# grid on the main setting (sigma 0 = the unsteered run <model>_hf)
+# grid on the realistic setting (sigma 0 = the unsteered run <model>_hf)
 CUDA_VISIBLE_DEVICES=$GPUS $RERANK --model "$MODEL" --setting "$MAIN" --depths $DEPTHS --sigmas 0 $SIGMAS
 
-# the configurations selected in the 5 folds, on the all-non-relevant setting
-for CONFIG in $(python select_steering.py --model "$MODEL" --configs); do
-  CUDA_VISIBLE_DEVICES=$GPUS $RERANK --model "$MODEL" --setting "$PARITY" --layers "${CONFIG%%:*}" --sigmas 0 "${CONFIG##*:}"
+# the configurations selected in the 5 folds and the unsteered run, on the controlled settings
+for SETTING in $ALLREL $PARITY; do
+  for CONFIG in $(python select_steering.py --model "$MODEL" --configs); do
+    CUDA_VISIBLE_DEVICES=$GPUS $RERANK --model "$MODEL" --setting "$SETTING" --layers "${CONFIG%%:*}" --sigmas "${CONFIG##*:}"
+  done
+  CUDA_VISIBLE_DEVICES=$GPUS $RERANK --model "$MODEL" --setting "$SETTING" --layers -1 --sigmas 0
 done
-# the unsteered run (also needed when a fold selects no steering run)
-CUDA_VISIBLE_DEVICES=$GPUS $RERANK --model "$MODEL" --setting "$PARITY" --layers -1 --sigmas 0
 
 python select_steering.py --model "$MODEL"

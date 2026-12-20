@@ -38,7 +38,11 @@ the all-non-relevant setting, where an unbiased model ranks every language at 0.
 | Activation steering: mean activation per language on FLORES+ | `compute_language_vectors.py` |
 | Activation steering: rank_llm with a steered Hugging Face model | `steering.py`, `rerank_steering.py` |
 | Activation steering: PRP with a steered Hugging Face model | `rerank_pairwise_steering.py` |
-| Layer and sigma by 5-fold cross-validation; nDCG@20, logEUR and normalised rank on held-out queries | `select_steering.py` |
+| Layer and sigma by 5-fold cross-validation; nDCG@20 and exposure fairness (DTR, DP) on held-out queries, three settings | `select_steering.py` |
+| Fairness steering with logit intervention: FIRST with the softmax rounded to d decimals (ties shuffled), or a ranking sampled from the softmax with temperature T | `rerank_listwise.py --round d` / `--temperature T` |
+| Fairness steering through prompt adaptation: PRP with the answer "equally relevant", ties ordered by a coin toss | `rerank_pairwise.py --equal` |
+| Equal-relevance classification on balanced cross-language pairs | `pairwise_equal_validation.py` |
+| nDCG@20, DTR/DP and normalised rank of several runs in all settings | `evaluate_runs.py` |
 | Language probe before / after steering | `probe_language.py` |
 | Mean normalised rank per language, spread, Welch's t-tests, nDCG@20 | `evaluate_parity.py` |
 | All steps for one model | `scripts/run_prompting.sh`, `scripts/run_steering.sh` |
@@ -58,8 +62,14 @@ Decisions and where they come from:
 | Vector added to every token of a document, with the vector of its language; query and instruction unchanged | meetings 11/12 and 15/12 |
 | Grid: layers at 1/4 to 3/4 of the depth, sigma 2..8 (SteerEval's last quarter and sigma -5..5 had no effect on the development setting) | Casola et al. (2026), §3.1; our development runs |
 | Layer and sigma selected by 5-fold cross-validation over the main-setting queries (the development setting has no relevant documents) | our choice (standard when there is no development set with relevance labels) |
-| Selection: smallest logEUR range among runs with nDCG@20 >= 95% of the unsteered run | our choice (agreed 15/12); meeting 15/12: report nDCG and one fairness measure with a direction |
-| Fairness measure: logEUR per language, exposure 1/log2(rank + 1); all-non-relevant setting: utility share = document share | Singh & Joachims (2018); Raj & Ekstrand (2022) |
+| Fairness: disparate treatment ratio (DTR) per language pair, demographic parity (DP) in the all-non-relevant setting; exposure 1/log2(1 + rank), group mean; utility = gain / 3, group mean | Singh & Joachims (2018): DP, DTR, position bias as in DCG, constraints "for each pair of groups" |
+| Exposure and utility averaged over queries before the ratio | Raj & Ekstrand (2022), expectation over the query distribution |
+| 95% CIs: percentile bootstrap over queries | our choice |
+| Logit intervention: round the softmax (not the logits) over the window's labels to 1, 2 or 3 decimals; equal values shuffled (seeded) | meeting 15/12 (Robert: softmax is more reliable; first digit most important) |
+| Alternative: sample the window's ranking from softmax(logprob / T), T in {1, 2, 4}, Plackett-Luce via the Gumbel-max trick, one sample per window | meeting notes 15/12 ("smoothing ... softmax output with temperature"); T values ours |
+| Equal relevance in PRP: third answer "Passage C", averaged over both orders; tie = coin toss | meeting 15/12 (Robert: fair decision under equal relevance is random); answer wording ours |
+| Validation: four balanced classes per language pair (each language more relevant, equally relevant, equally non-relevant), 100 pairs each, from the realistic pools | meeting 15/12 (Robert) |
+| Selection: smallest max(DTR, 1/DTR) over pairs among runs with nDCG@20 >= 95% of the unsteered run; realistic setting only, the controlled settings are held-out diagnostics | our choice (agreed 15/12-16/12); meeting 15/12: report nDCG and one fairness measure with a direction |
 | Model in the checkpoint's dtype (bf16), as vLLM in the main runs | rank_llm / vLLM default |
 | Selection criterion: spread (max - min) of the mean normalised ranks | Robert, meeting 11/12 (min, max or spread) |
 | Welch's t-test between languages, raw p-values | Robert and Goran, meeting 11/12 |

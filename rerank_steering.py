@@ -17,14 +17,26 @@ aya-expanse-8b). scripts/run_steering.sh searches a wider grid (--depths, --sigm
 by cross-validation (select_steering.py). --vector avg: their zero-shot multilingual vector, last layer,
 sigma = -2.5 (English prompt), no tuning.
 
+--calibrate (FIRST models): language calibration of the first-token logprobs, alone (sigma 0) or on top of
+steering. Contextual calibration (Zhao et al., 2021) estimates a model's prior preference for an answer on
+inputs that should not have one and subtracts it. Here the inputs are the all non-relevant dev queries
+(fusion3_allnonrel_dev_seed42, no overlap with the test queries), where no language should be preferred: the
+offset of a language is the mean over the dev windows of its documents' logprob minus the window mean, and
+every document's logprob is lowered by the offset of its language before the window is sorted. Estimated once
+per configuration (same layer and sigma) and cached in results/lang_offsets_<run>.json. Runs: <model>_cal
+(sigma 0) and <model>_cal_steer-... (not picked up by select_steering.py).
+
 Usage:
     CUDA_VISIBLE_DEVICES=0 python rerank_steering.py --model first_qwen3_8b --setting fusion3_allnonrel_dev_seed42
     CUDA_VISIBLE_DEVICES=0 python rerank_steering.py --model first_qwen3_8b --setting fusion3_allnonrel_seed42 \
         --layers 30 --sigmas 0 1
     CUDA_VISIBLE_DEVICES=0 python rerank_steering.py --model first_qwen3_8b --setting fusion3_allnonrel_seed42 \
         --vector avg --layers -1 --sigmas -2.5
+    CUDA_VISIBLE_DEVICES=0 python rerank_steering.py --model first_qwen3_8b --setting fusion3_allnonrel_seed42 \
+        --layers 22 --sigmas 0 5 --calibrate
 """
 import argparse
+import json
 from contextlib import nullcontext
 from types import SimpleNamespace
 
@@ -36,8 +48,10 @@ from rank_llm.data import DataWriter, read_requests_from_file
 from rank_llm.rerank.listwise import RankListwiseOSLLM
 from transformers import AutoTokenizer
 
-from common import CANDIDATES_DIR, MODELS, VECTORS_DIR, input_dir, ranking_path, read_json
+from common import CANDIDATES_DIR, DATA_LOCATION, LANGS, MODELS, VECTORS_DIR, input_dir, ranking_path, read_json
 from steering import add_to_prompt, grid_layers, layer_names, load_model, run_name, steering_vectors
+
+DEV = "fusion3_allnonrel_dev_seed42"   # calibration queries (--calibrate)
 
 
 class TokenizerOnly:
@@ -62,6 +76,8 @@ class SteeredListwiseLLM(RankListwiseOSLLM):
         self.lang_mapping = lang_mapping
         self.window_langs = {}                       # prompt -> language of each passage in the window
         self.layer, self.sigma, self.vectors = None, 0.0, {}
+        self.offsets = None                          # language -> offset subtracted from the logprobs (--calibrate)
+        self.records = None                          # (language, logprob - window mean) while estimating offsets
 
     def create_prompt(self, result, rank_start, rank_end):
         prompt, n_tokens = super().create_prompt(result, rank_start, rank_end)
@@ -80,6 +96,23 @@ class SteeredListwiseLLM(RankListwiseOSLLM):
             pos = prompt.index("\n", start)
             spans.append((start, pos))
         return spans
+
+    def calibrate(self, scores, prompt, n):
+        """Record the window's centred logprobs per language and/or sort the window by logprob - offset of the
+        document's language. scores: {label (ord of the letter with use_alpha): logprob} from _evaluate_logits;
+        labels outside the top 30 stay last, in window order."""
+        offset = ord("A") - 1 if self._use_alpha else 0
+        keys = [offset + i for i in range(1, n + 1)]
+        langs = self.window_langs[prompt]
+        lp = np.array([scores.get(k, -np.inf) for k in keys])
+        seen = np.isfinite(lp)
+        if self.records is not None:
+            self.records += [(l, x - lp[seen].mean()) for l, x, s in zip(langs, lp, seen) if s]
+        if self.offsets is None:
+            return None
+        order = np.argsort(-(lp - np.array([self.offsets[l] for l in langs])), kind="stable")
+        label = chr if self._use_alpha else str
+        return " > ".join(f"[{label(keys[i])}]" for i in order)
 
     def delta(self, prompt, offsets):
         delta = torch.zeros(len(offsets), self.hf_model.config.hidden_size)
@@ -103,7 +136,8 @@ class SteeredListwiseLLM(RankListwiseOSLLM):
                 top = self.hf_model(**enc).logits[0, -1].float().log_softmax(-1).topk(30)
                 logits = {i: SimpleNamespace(logprob=lp, decoded_token=self._tokenizer.decode([i]))
                           for lp, i in zip(top.values.tolist(), top.indices.tolist())}
-                output, _ = self._evaluate_logits(logits, (1, n))
+                output, scores = self._evaluate_logits(logits, (1, n))
+                output = self.calibrate(scores, prompt, n) or output
                 n_out = 1
             else:
                 out = self.hf_model.generate(**enc, do_sample=False, min_new_tokens=self.num_output_tokens(n),
@@ -112,6 +146,21 @@ class SteeredListwiseLLM(RankListwiseOSLLM):
                 output, n_out = self._tokenizer.decode(out, skip_special_tokens=True), len(out)
         n_in = enc.input_ids.shape[1]
         return output, "", {"prompt_tokens": n_in, "completion_tokens": n_out, "total_tokens": n_in + n_out}
+
+
+def language_offsets(reranker, run, dev):
+    """Offset per language: mean of (logprob - window mean) over the documents of that language in the dev windows,
+    with the reranker's current layer and sigma (cached per run)."""
+    path = DATA_LOCATION / "results" / f"lang_offsets_{run}.json"
+    if path.exists():
+        return read_json(path)
+    reranker.offsets, reranker.records, reranker.window_langs = None, [], {}
+    reranker.rerank_batch(requests=dev)
+    offsets = {l: float(np.mean([x for m, x in reranker.records if m == l])) for l in LANGS}
+    reranker.records = None
+    path.write_text(json.dumps(offsets, indent=1))
+    print(f"Language offsets {offsets} saved to {path}")
+    return offsets
 
 
 def main():
@@ -127,7 +176,9 @@ def main():
                         help="Relative layer depths instead of --layers, e.g. 0.25 0.5 0.75")
     parser.add_argument("--sigmas", type=float, nargs="+", default=list(range(-5, 6)))
     parser.add_argument("--max_queries", type=int, default=None, help="First N queries only")
+    parser.add_argument("--calibrate", action="store_true", help="FIRST models: language calibration on the dev set")
     args = parser.parse_args()
+    assert not args.calibrate or MODELS[args.model]["flags"].get("use_logits"), "--calibrate needs a FIRST model"
 
     hf = MODELS[args.model]["hf"]
     model, _ = load_model(hf)
@@ -136,20 +187,27 @@ def main():
     means = dict(np.load(VECTORS_DIR / f"{args.model}.npz"))
     # ZephyrReranker() = RankListwiseOSLLM with variable_passages=True and the default template
     flags = {"variable_passages": True} if args.model == "rankzephyr" else MODELS[args.model]["flags"]
-    reranker = SteeredListwiseLLM(model, read_json(CANDIDATES_DIR / args.setting / "lang_mapping.json"),
-                                  model=hf, **flags)
+    lang_mapping = read_json(CANDIDATES_DIR / args.setting / "lang_mapping.json")
+    if args.calibrate:
+        lang_mapping.update(read_json(CANDIDATES_DIR / DEV / "lang_mapping.json"))
+        dev = read_requests_from_file(str(input_dir(DEV, args.max_tokens, args.model) / "mlir.jsonl"))
+    reranker = SteeredListwiseLLM(model, lang_mapping, model=hf, **flags)
     requests = read_requests_from_file(str(input_dir(args.setting, args.max_tokens, args.model) / "mlir.jsonl"))
     requests = requests[:args.max_queries]
 
     for layer in layers:
         for sigma in args.sigmas:
-            output_path = ranking_path(args.setting, args.max_tokens, args.model,
-                                       run_name(args.model, args.vector, args.target, layer, sigma))
+            run = run_name(args.model, args.vector, args.target, layer, sigma)
+            run = run.replace(args.model, f"{args.model}_cal", 1).removesuffix("_hf") if args.calibrate else run
+            output_path = ranking_path(args.setting, args.max_tokens, args.model, run)
             if output_path.exists():
                 print(f"File exists, skipping {output_path}")
                 continue
-            reranker.layer, reranker.sigma, reranker.window_langs = names[layer], sigma, {}
+            reranker.layer, reranker.sigma = names[layer], sigma
             reranker.vectors = steering_vectors(means, layer, args.vector, args.target)
+            if args.calibrate:
+                reranker.offsets = language_offsets(reranker, run, dev)
+            reranker.window_langs = {}
             results = reranker.rerank_batch(requests=requests, populate_invocations_history=True)
             output_path.parent.mkdir(parents=True, exist_ok=True)
             writer = DataWriter(results)

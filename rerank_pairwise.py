@@ -14,9 +14,10 @@ The pairs of all queries at the same position are scored in one vLLM batch.
 <model>_prompt<k>/ next to the plain run (language steering via prompting, as in rerank_listwise.py).
 
 --equal: fairness steering through prompt adaptation (meeting 15/12/2026). The prompt offers a third answer,
-"Passage C" if both passages are equally relevant; P(" A"), P(" B"), P(" C") are read as above and averaged over
-both orders. If "equally relevant" is the most likely answer, the pair is ordered by a coin toss (seeded): with
-equal relevance, a random order is the fair decision (Robert). Written to <model>_equal/.
+"equal" if both passages are equally relevant. P(equal) is read from the first answer token ("equal"/"Equal" vs
+"Passage"), the rest is split into P(A) and P(B) as above; all averaged over both orders. If "equal" is the most
+likely answer, the pair is ordered by a coin toss (seeded): with equal relevance, a random order is the fair
+decision (Robert). Written to <model>_equal/.
 
 Usage:
     CUDA_VISIBLE_DEVICES=0 python rerank_pairwise.py --model llama31_8b --setting fusion3_top100_seed42
@@ -42,7 +43,7 @@ from prompts import INSTRUCTIONS
 PROMPT = ('Given a query "{query}", which of the following two passages is more relevant to the query?\n\n'
           'Passage A: "{doc_a}"\n\nPassage B: "{doc_b}"\n\nOutput Passage A or Passage B:')
 PROMPT_EQUAL = PROMPT.replace("Output Passage A or Passage B:",
-                              "Output Passage A or Passage B, or Passage C if both passages are equally relevant:")
+                              "Output Passage A or Passage B, or equal if both passages are equally relevant:")
 SEED = 42
 
 
@@ -51,15 +52,6 @@ def pair_prob(la, lb):
     if la == lb == -math.inf:
         return 0.5
     return 1.0 if lb == -math.inf else 0.0 if la == -math.inf else 1 / (1 + math.exp(lb - la))
-
-
-def abc_probs(logprobs):
-    """P(" A"), P(" B"), P(" C") normalised over the three (-inf if not in the top 20); uniform if none is."""
-    if all(lp == -math.inf for lp in logprobs):
-        return [1 / 3] * 3
-    m = max(logprobs)
-    p = [math.exp(lp - m) for lp in logprobs]
-    return [x / sum(p) for x in p]
 
 
 class PairwiseRanker:
@@ -74,9 +66,12 @@ class PairwiseRanker:
         self.llm = LLM(model=hf, tensor_parallel_size=torch.cuda.device_count(),
                        max_model_len=2048, enable_prefix_caching=True)
         self.params = SamplingParams(max_tokens=1, temperature=0.0, logprobs=20)
-        ids = [self.tokenizer.encode(t, add_special_tokens=False) for t in (" A", " B", " C")]
+        ids = [self.tokenizer.encode(t, add_special_tokens=False) for t in (" A", " B")]
         assert all(len(i) == 1 for i in ids), ids
-        self.id_a, self.id_b, self.id_c = ids[0][0], ids[1][0], ids[2][0]
+        self.id_a, self.id_b = ids[0][0], ids[1][0]
+        # first token of each answer ("Passage" is split into several tokens)
+        self.ids_passage, self.ids_equal = ({self.tokenizer.encode(t, add_special_tokens=False)[0] for t in words}
+                                            for words in (["Passage"], ["equal", "Equal"]))
 
     def prompt(self, query, doc_a, doc_b):
         messages = [{"role": "user", "content": self.template.format(query=query, doc_a=doc_a, doc_b=doc_b)}]
@@ -95,13 +90,17 @@ class PairwiseRanker:
 
     def probs(self, prompts):
         """(P(A), P(B), P(equal)) for each prompt; P(equal) = 0 without --equal."""
+        prob_a = self.prob_a(prompts)
         if not self.equal:
-            return [(p, 1 - p, 0.0) for p in self.prob_a(prompts)]
+            return [(p, 1 - p, 0.0) for p in prob_a]
         out = []
-        for o in self.llm.generate(prompts, self.params, use_tqdm=False):
+        first = self.llm.generate([p.removesuffix("Passage") for p in prompts], self.params, use_tqdm=False)
+        for o, p in zip(first, prob_a):
             logprobs = o.outputs[0].logprobs[0]
-            out.append(abc_probs([logprobs[i].logprob if i in logprobs else -math.inf
-                                  for i in (self.id_a, self.id_b, self.id_c)]))
+            passage, equal = (sum(math.exp(logprobs[i].logprob) for i in ids if i in logprobs)
+                              for ids in (self.ids_passage, self.ids_equal))
+            p_equal = equal / (passage + equal or 1)
+            out.append(((1 - p_equal) * p, (1 - p_equal) * (1 - p), p_equal))
         return out
 
 
@@ -143,7 +142,7 @@ def main():
     parser.add_argument("--passes", type=int, default=20)
     parser.add_argument("--prompt", type=int, default=None, choices=range(len(INSTRUCTIONS)),
                         help="Instruction of prompts.py (default: none)")
-    parser.add_argument("--equal", action="store_true", help="Offer the answer 'equally relevant' (Passage C)")
+    parser.add_argument("--equal", action="store_true", help="Offer the answer 'equal'")
     args = parser.parse_args()
 
     input_path = input_dir(args.setting, args.max_tokens, args.model) / "mlir.jsonl"

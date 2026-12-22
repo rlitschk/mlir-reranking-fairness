@@ -67,7 +67,7 @@ Decisions and where they come from:
 | 95% CIs: percentile bootstrap over queries | our choice |
 | Logit intervention: round the softmax (not the logits) over the window's labels to 1, 2 or 3 decimals; equal values shuffled (seeded) | meeting 15/12 (Robert: softmax is more reliable; first digit most important) |
 | Alternative: sample the window's ranking from softmax(logprob / T), T in {1, 2, 4}, Plackett-Luce via the Gumbel-max trick, one sample per window | meeting notes 15/12 ("smoothing ... softmax output with temperature"); T values ours |
-| Equal relevance in PRP: third answer "Passage C", averaged over both orders; tie = coin toss | meeting 15/12 (Robert: fair decision under equal relevance is random); answer wording ours |
+| Equal relevance in PRP: third answer "equal", averaged over both orders; tie = coin toss | meeting 15/12 (Robert: fair decision under equal relevance is random); answer wording ours |
 | Validation: four balanced classes per language pair (each language more relevant, equally relevant, equally non-relevant), 100 pairs each, from the realistic pools | meeting 15/12 (Robert) |
 | Selection: smallest max(DTR, 1/DTR) over pairs among runs with nDCG@20 >= 95% of the unsteered run; realistic setting only, the controlled settings are held-out diagnostics | our choice (agreed 15/12-16/12); meeting 15/12: report nDCG and one fairness measure with a direction |
 | Model in the checkpoint's dtype (bf16), as vLLM in the main runs | rank_llm / vLLM default |

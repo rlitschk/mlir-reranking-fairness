@@ -71,7 +71,8 @@ class PairwiseRanker:
         if instruction is not None:
             self.template = self.template.replace("\n\nOutput", f"\n\n{instruction} Output")
         self.tokenizer = AutoTokenizer.from_pretrained(hf)
-        self.llm = LLM(model=hf, tensor_parallel_size=torch.cuda.device_count(),
+        # custom all-reduce hangs on our server with several GPUs, see rerank_listwise.py
+        self.llm = LLM(model=hf, tensor_parallel_size=torch.cuda.device_count(), disable_custom_all_reduce=True,
                        max_model_len=2048, enable_prefix_caching=True)
         self.params = SamplingParams(max_tokens=1, temperature=0.0, logprobs=20)
         ids = [self.tokenizer.encode(t, add_special_tokens=False) for t in (" A", " B")]

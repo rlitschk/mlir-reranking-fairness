@@ -113,6 +113,7 @@ listwise template). It needs two 48 GB GPUs.
 |---|---|
 | `llama31_8b` | `meta-llama/Llama-3.1-8B-Instruct` (gated: accept the license on Hugging Face, `huggingface-cli login`) |
 | `qwen3_8b` | `Qwen/Qwen3-8B` (no thinking) |
+| `qwen3_32b` | `Qwen/Qwen3-32B` (no thinking, two 48 GB GPUs) |
 
 PRP with a sliding window as in llm-clir (Qin et al., 2024; prompt of Zhuang et al., 2024), 20 bubble-sort
 passes from the bottom (top 20 sorted). Instead of generating "Passage A/B" we read P(" A") vs P(" B") after

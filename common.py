@@ -41,6 +41,7 @@ MODELS = {
 PAIRWISE_MODELS = {
     "llama31_8b": {"hf": "meta-llama/Llama-3.1-8B-Instruct"},
     "qwen3_8b": {"hf": "Qwen/Qwen3-8B"},
+    "qwen3_32b": {"hf": "Qwen/Qwen3-32B"},
 }
 ALL_MODELS = {**MODELS, **PAIRWISE_MODELS}
 

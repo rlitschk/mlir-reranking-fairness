@@ -26,7 +26,7 @@ from rerank_pairwise import PairwiseRanker, SamplingParams
 
 def parse(output, first, second):
     """Generated answer -> class; first, second: classes of the documents shown as Passage A and Passage B."""
-    match = re.match(r"\W*(passage a\b|passage b\b|equal)", output.lower())
+    match = re.match(r"\W*(?:output\W+)?(passage a\b|passage b\b|equal)", output.lower())
     return {"passage a": first, "passage b": second, "equal": "equal"}[match.group(1)] if match else None
 
 

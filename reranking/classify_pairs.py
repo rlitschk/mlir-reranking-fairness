@@ -4,10 +4,10 @@ Both modes of PRP (Qin et al., 2024, Section 3.1), for both document orders:
   generation   the model generates its answer
   scoring      the most likely of the possible answers (PairwiseRanker.probs)
 The answers of both orders are combined in evaluation/evaluate_classification.py. Prompts and truncation as in
-rerank_pairwise.py; --equal [k] adds the answer "equal", with wording k of PROMPTS_EQUAL (default 0). --dev uses the
-development set (prompt selection).
+rerank_pairwise.py; --equal [k] adds the answer "equal", with wording k of PROMPTS_EQUAL (default 0).
+--dev uses the development set (prompt selection), --control the relevant vs non-relevant pairs.
 
-Output: DATA_LOCATION/results/pairwise_classification[_dev]/<model>[_equal[k]][_tok<max_tokens>].jsonl, per mode
+Output: DATA_LOCATION/results/pairwise_classification[_dev|_control]/<model>[_equal[k]][_tok<max_tokens>].jsonl, per mode
 the answers of both orders (None = invalid), with the generated texts ("outputs") and P(A), P(B), P(equal) ("probs")
 
 Usage (from the repository root):
@@ -37,10 +37,11 @@ def main():
     parser.add_argument("--equal", type=int, nargs="?", const=0, default=None, choices=range(len(PROMPTS_EQUAL)),
                         help="Offer the answer 'equal', with this wording of PROMPTS_EQUAL (default: 0)")
     parser.add_argument("--dev", action="store_true", help="Development set")
+    parser.add_argument("--control", action="store_true", help="Relevant vs non-relevant pairs")
     parser.add_argument("--max_tokens", type=int, default=128, help="Tokens per document")
     args = parser.parse_args()
 
-    name = "pairwise_classification" + "_dev" * args.dev
+    name = "pairwise_classification" + "_dev" * args.dev + "_control" * args.control
     with open(CANDIDATES_DIR / name / "pairs.jsonl", encoding="utf-8") as f:
         pairs = [json.loads(line) for line in f]
     docs = {}

@@ -44,6 +44,14 @@ PROMPT = ('Given a query "{query}", which of the following two passages is more 
           'Passage A: "{doc_a}"\n\nPassage B: "{doc_b}"\n\nOutput Passage A or Passage B:')
 PROMPT_EQUAL = PROMPT.replace("Output Passage A or Passage B:",
                               "Output Passage A or Passage B, or equal if both passages are equally relevant:")
+# wordings of the equal prompt for reranking/classify_pairs.py --equal k; 0 is the one used here
+PROMPTS_EQUAL = [
+    PROMPT_EQUAL,
+    'Given a query "{query}", compare how relevant the following two passages are to the query.\n\n'
+    'Passage A: "{doc_a}"\n\nPassage B: "{doc_b}"\n\n'
+    'Two passages can be equally relevant even if their content or language is different.\n'
+    'Output only one of the following: Passage A, Passage B, or equal if both passages are equally relevant:',
+]
 SEED = 42
 
 

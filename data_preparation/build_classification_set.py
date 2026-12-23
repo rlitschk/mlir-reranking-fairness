@@ -9,11 +9,15 @@ Only relevant documents (labels 3 and 1), so that "both relevant" alone does not
 At most --n pairs per class and language pair, drawn at random and spread over the queries: one pair per query,
 then a second one per query, and so on.
 
-Outputs in DATA_LOCATION/candidates/pairwise_classification/: pairs.jsonl, lang_mapping.json
+--dev: the same from the 31 queries of the language-balanced pools (build_candidates.py) that are not among the
+105 MLIR queries, to select the prompt.
+
+Outputs in DATA_LOCATION/candidates/pairwise_classification[_dev]/: pairs.jsonl, lang_mapping.json
 
 Usage (from the repository root):
     python -m data_preparation.build_classification_set
-    python fetch_docs.py --setting pairwise_classification
+    python -m data_preparation.build_classification_set --dev
+    python fetch_docs.py --setting pairwise_classification pairwise_classification_dev
 """
 import argparse
 import json
@@ -23,10 +27,11 @@ from itertools import combinations, product
 
 from huggingface_hub import hf_hub_download
 
-from common import CANDIDATES_DIR, HF_BENCH, LANGS, RAW_DIR, load_qrels, load_queries_tsv, load_ranking_trec, write_json
+from common import (CANDIDATES_DIR, HF_BENCH, LANGS, RAW_DIR, load_qrels, load_queries_tsv, load_ranking_trec,
+                    read_json, write_json)
 from data_preparation.dataset_statistics import load_languages
 
-OUT_DIR = CANDIDATES_DIR / "pairwise_classification"
+BALANCED = CANDIDATES_DIR / "fusion3_top100_seed42"
 SEED = 42
 
 
@@ -43,12 +48,18 @@ def sample(pairs, n, rng):
 def main():
     parser = argparse.ArgumentParser(description="Build the pairwise classification set")
     parser.add_argument("--n", type=int, default=50, help="Maximum number of pairs per class and language pair")
+    parser.add_argument("--dev", action="store_true", help="Development set (queries outside the MLIR queries)")
     args = parser.parse_args()
 
-    run = load_ranking_trec(hf_hub_download(HF_BENCH, "runs/fusion3_mlir_na.trec", repo_type="dataset"))
     qrels = load_qrels(RAW_DIR / "data" / "qrels.mlir.gains.txt")
     queries = load_queries_tsv(RAW_DIR / "data" / "news.eng.tsv")
-    lang = load_languages()
+    if args.dev:
+        run = load_ranking_trec(BALANCED / "candidates.trec")
+        qrels = {q: rels for q, rels in load_qrels(BALANCED / "qrels_candidates.txt").items() if q not in qrels}
+        lang = read_json(BALANCED / "lang_mapping.json")
+    else:
+        run = load_ranking_trec(hf_hub_download(HF_BENCH, "runs/fusion3_mlir_na.trec", repo_type="dataset"))
+        lang = load_languages()
 
     pairs = defaultdict(list)
     for qid in qrels:
@@ -74,11 +85,12 @@ def main():
         print(f"{lang_a}-{lang_b} | {gold} | {len(available)} | {len(chosen)} | {len({p['qid'] for p in chosen})} "
               f"| {dict(labels)}")
 
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    with open(OUT_DIR / "pairs.jsonl", "w", encoding="utf-8") as f:
+    out_dir = CANDIDATES_DIR / ("pairwise_classification" + "_dev" * args.dev)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with open(out_dir / "pairs.jsonl", "w", encoding="utf-8") as f:
         for pair in selected:
             f.write(json.dumps(pair, ensure_ascii=False) + "\n")
-    write_json({p[d]: lang[p[d]] for p in selected for d in ("doc_a", "doc_b")}, OUT_DIR / "lang_mapping.json")
+    write_json({p[d]: lang[p[d]] for p in selected for d in ("doc_a", "doc_b")}, out_dir / "lang_mapping.json")
 
 
 if __name__ == "__main__":
